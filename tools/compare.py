@@ -17,11 +17,11 @@
 Two images or two folders: the RMSE over the pixel values clamped to
 [0, 1] (8-bit sRGB values scaled to [0, 1] for a PNG, the linear floats
 for a PFM), PASS when it is at most the image's threshold (below: 0.02
-for HW2's whitted images; 0.002 for HW3's cook images, 0.01 for
-Aliasing and the hero scenes), and, for an image that fails, a
-difference image beside it, <name>_diff.png: the largest channel
-difference, four times brighter, so a difference of a quarter is white.
-The benchmark uses the same function.
+for HW2's whitted images; 0.002 for HW3's cook images and HW4's kajiya
+images, 0.01 for Aliasing and the hero scenes), and, for an image that
+fails, a difference image beside it, <name>_diff.png: the largest
+channel difference, four times brighter, so a difference of a quarter
+is white. The benchmark uses the same function.
 
 --partial compares only the pixels that are not black in A: while a
 renderer is half built (the spheres drawn, the floor not yet), it checks
@@ -70,11 +70,14 @@ import numpy as np
 # Aliasing, at one sample per pixel, where one flipped sample flips a whole
 # check (0.0063 measured), and the hero scenes, whose references instance
 # the meshes drawn many times where a renderer of your own bakes them.
+# HW4's kajiya images match in the same way and get the same two numbers:
+# 0.002, and 0.01 for the hero scenes (a renderer that bakes its meshes
+# measured at most 0.004 against their references).
 DEFAULT_THRESHOLD = 0.02
-FOLDER_THRESHOLDS = {"1_Whitted": 0.02, "2_Cook": 0.002}
+FOLDER_THRESHOLDS = {"1_Whitted": 0.02, "2_Cook": 0.002, "3_Kajiya": 0.002}
 LOOSER = 0.01
 LOOSER_SCENES = {"2_Cook": {"Aliasing"}}
-LOOSER_TIERS = {"2_Cook": {"3_HeroScenes"}}
+LOOSER_TIERS = {"2_Cook": {"3_HeroScenes"}, "3_Kajiya": {"3_HeroScenes"}}
 
 
 def threshold_for(a_path, b_path):

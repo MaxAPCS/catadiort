@@ -1,6 +1,6 @@
 target/
 Cargo.lock
-README_HW3.md
+README_*.md
 
 tools/__pycache__
 renders/
@@ -12,8 +12,10 @@ assets/models/whitelands
 assets/models/attic
 assets/models/sponza
 assets/models/crown
+assets/models/lonemonk
 assets/models/magicalclock
 assets/models/choppertitan
+assets/models/hallbench
 assets/models/fishycat
 assets/models/candy
 assets/models/barbershop

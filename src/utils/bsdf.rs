@@ -1,0 +1,1128 @@
+//! bsdf.rs: your BSDF (HW4 handout), one per shading point from the
+//! material the surface shader leaves. The public names are fixed: the
+//! given bsdftest.rs, warptest.rs and roughdielectric.rs call them. The
+//! fields and everything private are yours. Opaque (transmission 0): one
+//! GGX lobe with Schlick's Fresnel, F0 = specular (the reflectance head on
+//! under every integrator), over a pigment albedo (1 - metallic) / pi that
+//! sees the coat's factor (the given ggx_albedo.rs, as under cook: what the
+//! coat lets through to it and back), so that coat and pigment together
+//! never return more than 1; metallic only removes the pigment, and the
+//! ior is for refraction alone. GGX alpha = roughness^2; below MIRROR_ALPHA
+//! the lobe is a mirror (a delta). Transmissive (transmission kt > 0): a
+//! mixture of two materials over one smooth interface of index ior,
+//! (1 - kt) of a coated pigment and kt of a dielectric: the interface's
+//! reflection, a delta with the exact Fresnel term tinted by specular (1 on
+//! real glass; a lower value takes a reflection away); its refraction, a
+//! delta with 1 - F scaled by (eta_i / eta_t)^2 and tinted by the body
+//! color, weighted kt; and the pigment weighted 1 - kt under the
+//! interface's own factor. kt = 1 is plain glass, kt = 0 the opaque case.
+//! A transmissive material with roughness above 0 (alpha at or above
+//! MIRROR_ALPHA) is frosted: its interface is a GGX microfacet dielectric
+//! (Walter et al. 2007), given complete in roughdielectric.rs, which the
+//! Bsdf hands such a material to whole (RoughDielectric::applies, then its
+//! eval, pdf and sample): the lines that hand it over are already here.
+//! Directions are world space, pointing away from the surface; f is
+//! without the cosine; the local frame is the orthonormal basis about N
+//! (z along N), which no model here needs a tangent for.
+//! Sidedness: wo and wi on the same side of N but opposite sides of Ng, or
+//! the reverse, give nothing. Declare it in `main.rs` beside the other
+//! modules (`mod bsdf;`). Until you write the rest, every other material
+//! is black and --bsdftest fails it.
+
+use super::roughdielectric::RoughDielectric;
+use crate::api::RtMaterial;
+use ultraviolet::{Vec2, Vec3};
+
+/// Below this alpha (roughness^2) a lobe is a mirror, a delta (HW4 handout).
+pub const MIRROR_ALPHA: f32 = 0.001;
+
+/// One sampled direction. For a delta lobe pdf is the probability of
+/// choosing it and f is set so that f |cos(theta_i)| / pdf is the
+/// throughput; otherwise both are densities per steradian.
+#[derive(Clone, Copy, Debug)]
+pub struct BsdfSample {
+    pub wi: Vec3,
+    pub f: Vec3,
+    pub pdf: f32,
+    pub delta: bool,
+}
+
+/* GGX ----------------------------------------------------------------------- */
+
+/// GGX, isotropic, in a local frame with z along the normal (called by
+/// --warptest ggx, --bsdftest and roughdielectric.rs). TODO: D(wm), the
+/// distribution of microfacet normals, 0 below the surface. Take
+/// sin^2(theta) as x^2 + y^2 rather than 1 - cos^2(theta), here and in
+/// ggx_lambda: near the pole, where a smooth lobe lives, 1 - cos^2 cancels
+/// to a few significant bits in float.
+pub fn ggx_d(wm: Vec3, alpha: f32) -> f32 {
+    let _ = (wm, alpha);
+    0.0
+}
+
+/// TODO: Smith's Lambda(w), from which G1 = 1 / (1 + Lambda(w)) and the
+/// height-correlated G2 = 1 / (1 + Lambda(wo) + Lambda(wi)).
+pub fn ggx_lambda(w: Vec3, alpha: f32) -> f32 {
+    let _ = (w, alpha);
+    0.0
+}
+
+/// A microfacet normal from the distribution of normals visible from wo
+/// (Heitz 2018, "Sampling the GGX Distribution of Visible Normals"), wo in
+/// the upper hemisphere; its density is G1(wo) max(wo . wm, 0) D(wm) /
+/// wo.z. TODO: stretch wo to the configuration where the distribution is
+/// the hemisphere of radius 1, sample the projected area of the visible
+/// half-disk, and unstretch.
+pub fn sample_ggx_visible_normal(wo: Vec3, alpha: f32, u: Vec2) -> Vec3 {
+    let _ = (wo, alpha, u);
+    Vec3::new(0.0, 0.0, 1.0)
+}
+
+/* Bsdf ---------------------------------------------------------------------- */
+
+pub struct Bsdf {
+    /* Yours: add what your models need. What is here is a start: the
+     * frame, and what hands frosted glass to the given RoughDielectric. */
+    t: Vec3, /* the local frame: your orthonormal basis about N, */
+    b: Vec3,
+    n: Vec3,                        /* z along N, */
+    ng: Vec3,                       /* and the geometric normal */
+    rough: Option<RoughDielectric>, /* a transmissive material with roughness above 0: the given RoughDielectric's, whole */
+    non_delta: bool,
+}
+
+impl Bsdf {
+    /// The BSDF at a hit: the material, the shading and geometric normals
+    /// (ng facing the incoming ray, n on its side), dpdu (not used: every
+    /// model here is isotropic, and the frame is your basis about n), and
+    /// whether the ray arrived at the front of the surface (for a
+    /// dielectric's sides).
+    pub fn new(m: &RtMaterial, n: Vec3, ng: Vec3, dpdu: Vec3, entering: bool) -> Bsdf {
+        /* TODO: the local frame. z is N; x and y are t and b of your
+         * orthonormal basis about N from HW3. Do not use dPdu (BSDFs
+         * handout, the local frame). */
+        let _ = dpdu; /* keep this line: dpdu is not used, and the line keeps the compiler from warning about it */
+        let t = Vec3::new(0.0, 0.0, 0.0);
+        let b = Vec3::new(0.0, 0.0, 0.0);
+
+        /* Roughness frosts a transmissive material's interface: the given
+         * RoughDielectric takes it whole, here and at the top of eval, pdf
+         * and sample. Keep these lines after your frame. */
+        if RoughDielectric::applies(m) {
+            let rough = Some(RoughDielectric::new(m, t, b, n, ng, entering));
+            return Bsdf {
+                t,
+                b,
+                n,
+                ng,
+                rough,
+                non_delta: true,
+            };
+        }
+
+        /* TODO: every other material: the opaque one (the pigment, the
+         * coat's factor, the lobe or the mirror) and the transmissive one
+         * over a smooth interface (the two deltas, and the pigment when
+         * transmission is below 1). Set non_delta. */
+        Bsdf {
+            t,
+            b,
+            n,
+            ng,
+            rough: None,
+            non_delta: false,
+        }
+    }
+
+    #[allow(dead_code)] // yours to use
+    fn to_local(&self, v: Vec3) -> Vec3 {
+        Vec3::new(v.dot(self.t), v.dot(self.b), v.dot(self.n))
+    }
+
+    #[allow(dead_code)] // yours to use
+    fn to_world(&self, v: Vec3) -> Vec3 {
+        self.t * v.x + self.b * v.y + self.n * v.z
+    }
+
+    /// The finite part of f (the pigment and the rough lobe); the deltas
+    /// are sample()'s alone. TODO: the finite part of f.
+    pub fn eval(&self, wo: Vec3, wi: Vec3) -> Vec3 {
+        if let Some(rough) = &self.rough {
+            return rough.eval(wo, wi);
+        }
+        let _ = (wo, wi, self.ng);
+        Vec3::new(0.0, 0.0, 0.0)
+    }
+
+    /// The density per steradian with which sample() draws a finite-density
+    /// direction wi (the deltas' probabilities are not in it). TODO: the
+    /// density sample() draws a finite-density wi with.
+    pub fn pdf(&self, wo: Vec3, wi: Vec3) -> f32 {
+        if let Some(rough) = &self.rough {
+            return rough.pdf(wo, wi);
+        }
+        let _ = (wo, wi);
+        0.0
+    }
+
+    /// u1 picks the lobe, u2 the direction in it. None when no direction
+    /// comes out (wo below the surface, a sample below the horizon). TODO:
+    /// one direction: u1 picks the lobe, u2 the direction in it.
+    pub fn sample(&self, wo: Vec3, u1: f32, u2: Vec2) -> Option<BsdfSample> {
+        if let Some(rough) = &self.rough {
+            return rough.sample(wo, u1, u2);
+        }
+        let _ = (wo, u1, u2);
+        None
+    }
+
+    /// Whether any lobe is not a delta, so that next-event estimation can
+    /// reach it (delta BSDFs skip NEE; HW4 handout).
+    #[allow(dead_code)] // until your kajiya calls it
+    pub fn has_non_delta(&self) -> bool {
+        self.non_delta
+    }
+
+    /// The deltas' masses for wo, per channel, (reflected, transmitted):
+    /// what a mirror or an interface reflects and what an interface
+    /// transmits (the transmitted mass as power, without the (eta_i /
+    /// eta_t)^2 of its radiance). For --bsdftest, which sums them with the
+    /// finite part's albedo. TODO: what a mirror or a smooth interface
+    /// reflects and what the interface transmits, for wo.
+    pub fn delta_masses(&self, wo: Vec3) -> (Vec3, Vec3) {
+        let zero = Vec3::new(0.0, 0.0, 0.0);
+        if self.rough.is_some() {
+            return (zero, zero); /* a rough interface has no deltas */
+        }
+        let _ = wo;
+        (zero, zero)
+    }
+}
+
+pub mod test {
+    //! bsdftest.rs: --bsdftest [N] (HW4 handout), given complete: the checks
+    //! of each BSDF's energy and of its sampling against its pdf, N samples a
+    //! row (default 400,000). For every model at several roughnesses and
+    //! angles: the integrals of pdf and of f cos over the sphere by quadrature,
+    //! the albedo against what the model must return (a white pigment under
+    //! any coat exactly 1; without a closed form, the reference renderer's
+    //! value within 1 percent), the samples' mean throughput (the albedo again,
+    //! by Monte Carlo), and the chi-square test of the sampled directions against
+    //! the pdf; then the transmissive materials, from both sides. It calls your
+    //! Bsdf and your sampler by the names bsdf.rs and sampler.rs fix; your
+    //! bsdf_test in rt.rs calls it.
+
+    use super::{Bsdf, MIRROR_ALPHA};
+    use crate::api::RtMaterial;
+    use crate::options::Options;
+    use crate::utils::ggx_albedo::{ggx_albedo, ggx_albedo_average};
+    use crate::utils::samplers::AnySampler;
+    use ultraviolet::Vec3;
+
+    const PI: f32 = 3.14159265358979323846;
+
+    fn luminance(c: Vec3) -> f32 {
+        0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z
+    }
+
+    /// The exact Fresnel reflectance of a smooth dielectric for unpolarized
+    /// light arriving at cos(theta_i) from the side of index eta_i; 1 under
+    /// total internal reflection. The table's Fresnel column.
+    fn exact_fresnel(cos_theta_i: f32, eta_i: f32, eta_t: f32) -> f32 {
+        if eta_i == eta_t {
+            return 0.0;
+        }
+        let c = (cos_theta_i as f64).max(0.0).min(1.0);
+        let eta = eta_i as f64 / eta_t as f64;
+        let sin2_t = eta * eta * (1.0 - c * c);
+        if sin2_t >= 1.0 {
+            return 1.0; /* total internal reflection */
+        }
+        let cos_t = (1.0 - sin2_t).sqrt();
+        let rs = (eta * c - cos_t) / (eta * c + cos_t);
+        let rp = (c - eta * cos_t) / (c + eta * cos_t);
+        (0.5 * (rs * rs + rp * rp)) as f32
+    }
+
+    /// ln Gamma(x) for x >= 1/2, by Lanczos's approximation (g = 7, nine
+    /// terms), good to about 15 digits: what the chi-square p-value needs.
+    fn ln_gamma(x: f64) -> f64 {
+        const C: [f64; 9] = [
+            0.99999999999980993,
+            676.5203681218851,
+            -1259.1392167224028,
+            771.32342877765313,
+            -176.61502916214059,
+            12.507343278686905,
+            -0.13857109526572012,
+            9.9843695780195716e-6,
+            1.5056327351493116e-7,
+        ];
+        let x = x - 1.0;
+        let t = x + 7.5;
+        let mut a = C[0];
+        for (i, c) in C.iter().enumerate().skip(1) {
+            a += c / (x + i as f64);
+        }
+        0.5 * (2.0 * std::f64::consts::PI).ln() + (x + 0.5) * t.ln() - t + a.ln()
+    }
+
+    /// Q(a, x), the regularized upper incomplete gamma function, for the
+    /// chi-square p-value (Numerical Recipes, 6.2).
+    fn gamma_q(a: f64, x: f64) -> f64 {
+        if x <= 0.0 {
+            return 1.0;
+        }
+        let front = (-x + a * x.ln() - ln_gamma(a)).exp();
+        if x < a + 1.0 {
+            let mut term = 1.0 / a;
+            let mut total = term;
+            let mut ap = a;
+            let mut i = 0;
+            while i < 100000 && term.abs() > total.abs() * 1e-15 {
+                ap += 1.0;
+                term *= x / ap;
+                total += term;
+                i += 1;
+            }
+            return (1.0 - total * front).max(0.0);
+        }
+        let tiny = 1e-300;
+        let mut bb = x + 1.0 - a;
+        let mut c = 1.0 / tiny;
+        let mut d = 1.0 / bb;
+        let mut h = d;
+        for i in 1..100000 {
+            let an = -(i as f64) * (i as f64 - a);
+            bb += 2.0;
+            d = an * d + bb;
+            if d.abs() < tiny {
+                d = tiny;
+            }
+            c = bb + an / c;
+            if c.abs() < tiny {
+                c = tiny;
+            }
+            d = 1.0 / d;
+            let delta = d * c;
+            h *= delta;
+            if (delta - 1.0).abs() < 1e-15 {
+                break;
+            }
+        }
+        front * h
+    }
+
+    /// Pearson's chi-square over bins pooled from the least expected up until
+    /// each pool expects at least 5: (the p-value, the statistic, the degrees
+    /// of freedom). Bins expecting nothing must hold nothing, or the test
+    /// fails outright (p = 0).
+    fn chi_square_p(observed: &[f64], expected: &[f64]) -> (f64, f64, i32) {
+        let mut bins: Vec<(f64, f64)> = Vec::new(); /* (expected, observed) */
+        for i in 0..observed.len() {
+            if expected[i] <= 1e-9 {
+                if observed[i] > 0.0 {
+                    return (0.0, f64::INFINITY, 0);
+                }
+                continue;
+            }
+            bins.push((expected[i], observed[i]));
+        }
+        /* By the expected count alone, ties in bin order (sort_by is stable): a
+         * pool must not be chosen by what it holds. (Sorting the pairs would
+         * put equally expected bins in the order of their counts, the empty
+         * ones together, and a distribution symmetric about the normal, whose
+         * rings of bins tie, would fail at a low N.) */
+        bins.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        let mut pooled: Vec<(f64, f64)> = Vec::new();
+        let (mut e, mut o) = (0.0, 0.0);
+        for bin in &bins {
+            e += bin.0;
+            o += bin.1;
+            if e >= 5.0 {
+                pooled.push((e, o));
+                e = 0.0;
+                o = 0.0;
+            }
+        }
+        if e > 0.0 {
+            if let Some(last) = pooled.last_mut() {
+                last.0 += e;
+                last.1 += o;
+            } else {
+                pooled.push((e, o));
+            }
+        }
+        let mut stat = 0.0;
+        for p in &pooled {
+            stat += (p.1 - p.0) * (p.1 - p.0) / p.0;
+        }
+        let dof = pooled.len() as i32 - 1;
+        let p = if dof > 0 {
+            gamma_q(dof as f64 / 2.0, stat / 2.0)
+        } else {
+            1.0
+        };
+        (p, stat, dof)
+    }
+
+    /// A number as C's "%.3g" prints it: three significant digits, in
+    /// scientific notation below 1e-4 and from 1000 up, trailing zeros dropped.
+    fn g3(x: f64) -> String {
+        if x.is_nan() {
+            return "nan".to_string();
+        }
+        if x.is_infinite() {
+            return if x > 0.0 { "inf" } else { "-inf" }.to_string();
+        }
+        if x == 0.0 {
+            return "0".to_string();
+        }
+        let scientific = format!("{:.2e}", x);
+        let (mantissa, exponent) = scientific.split_once('e').expect("an exponent");
+        let exponent: i32 = exponent.parse().expect("an integer exponent");
+        if exponent < -4 || exponent >= 3 {
+            let mantissa = mantissa.trim_end_matches('0').trim_end_matches('.');
+            return format!(
+                "{}e{}{:02}",
+                mantissa,
+                if exponent < 0 { '-' } else { '+' },
+                exponent.abs()
+            );
+        }
+        let fixed = format!("{:.*}", (2 - exponent) as usize, x);
+        if fixed.contains('.') {
+            fixed
+                .trim_end_matches('0')
+                .trim_end_matches('.')
+                .to_string()
+        } else {
+            fixed
+        }
+    }
+
+    /// One opaque model to test: the material, and the albedo expected at each
+    /// of the four angles, the finite part by quadrature plus the mirror's
+    /// mass. A white pigment under any coat expects exactly 1; the conductor
+    /// at alpha 1, F0 1 expects the closed form 1 - mu ln((1 + mu) / mu); a
+    /// model without a closed form expects the reference renderer's albedo,
+    /// and passes within the tolerance plus the fraction `relative` of it.
+    struct BsdfCase {
+        model: &'static str,
+        m: RtMaterial,
+        expect: [f64; 4],
+        tolerance: f64,
+        relative: f64,
+        /// alpha under 0.02: the lobe is narrower than the quadrature's cells,
+        /// so only the Monte Carlo mean is judged (the quadrature columns are
+        /// printed as they come out)
+        mc_only: bool,
+    }
+
+    const ANGLES: [f32; 4] = [0.0, 30.0, 60.0, 80.0];
+
+    /// The chi-square test's significance level per case. With some hundred
+    /// cases a correct BSDF still fails one run in about a hundred by chance,
+    /// with p a little below this; a mistake gives p near 0 at every seed.
+    const CHI2_ALPHA: f64 = 1e-4;
+
+    /// A model without a closed form expects the reference renderer's own
+    /// number (the tables above run_bsdf_test) and passes within this fraction
+    /// of it: a BSDF written to the HW4 handout's model returns the same
+    /// number, and a black or a dark one fails.
+    const MATCH: f64 = 0.01;
+
+    /// The chi-square grid over the sphere, 3 x 3 degree bins in (theta, phi).
+    const BINS_T: usize = 60;
+    const BINS_P: usize = 120;
+
+    /// The quadrature of a BSDF's finite part at wo over the sphere, in
+    /// (theta, phi): the integrals of pdf and of f cos (luminance), and the pdf
+    /// binned on the chi-square grid when bins is given.
+    fn integrate_finite(
+        bsdf: &Bsdf,
+        wo: Vec3,
+        mut bins: Option<&mut Vec<f64>>,
+        below_scale: f64,
+    ) -> (f64, f64) {
+        const SUB_T: usize = 60; /* 0.05 x 0.25 degree cells inside 3 x 3 degree bins */
+        const SUB_P: usize = 12;
+        let (n_t, n_p) = (BINS_T * SUB_T, BINS_P * SUB_P);
+        let (mut pdf_integral, mut albedo) = (0.0f64, 0.0f64);
+        for i in 0..n_t {
+            let theta = (i as f64 + 0.5) * PI as f64 / n_t as f64;
+            let d_omega = theta.sin() * (PI / n_t as f32) as f64 * (2.0 * PI / n_p as f32) as f64;
+            let (z, s) = (theta.cos() as f32, theta.sin() as f32);
+            for j in 0..n_p {
+                let phi = (j as f64 + 0.5) * 2.0 * PI as f64 / n_p as f64;
+                let wi = Vec3::new(s * phi.cos() as f32, s * phi.sin() as f32, z);
+                let p = bsdf.pdf(wo, wi) as f64;
+                pdf_integral += p * d_omega;
+                albedo += (luminance(bsdf.eval(wo, wi)) * z.abs()) as f64
+                    * d_omega
+                    * if z < 0.0 { below_scale } else { 1.0 };
+                if let Some(bins) = bins.as_deref_mut() {
+                    bins[(i / SUB_T) * BINS_P + j / SUB_P] += p * d_omega;
+                }
+            }
+        }
+        (pdf_integral, albedo)
+    }
+
+    /// The chi-square bin of a direction, by its polar angle from +z and its
+    /// azimuth.
+    fn bin_of(wi: Vec3) -> usize {
+        let theta = wi.z.max(-1.0).min(1.0).acos() as f64;
+        let mut phi = wi.y.atan2(wi.x) as f64;
+        if phi < 0.0 {
+            phi += (2.0 * PI) as f64;
+        }
+        let mut bi = ((theta / PI as f64 * BINS_T as f64) as usize).min(BINS_T - 1);
+        /* A direction a hair above the horizon has an angle that rounds to
+         * pi / 2. It still belongs to the upper half's last ring, where the
+         * pdf put it, and one a hair below to the lower half's first. */
+        if wi.z > 0.0 {
+            bi = bi.min(BINS_T / 2 - 1);
+        } else if wi.z < 0.0 {
+            bi = bi.max(BINS_T / 2);
+        }
+        let bj = ((phi / (2.0 * PI) as f64 * BINS_P as f64) as usize).min(BINS_P - 1);
+        bi * BINS_P + bj
+    }
+
+    /// One opaque BSDF at one angle: the integrals above; the albedo, finite
+    /// part plus the mirror's mass, against what the case expects; the fraction
+    /// of samples sample() refuses against the pdf's missing mass; the mean
+    /// throughput of the samples (f cos / pdf, deltas included), which is the
+    /// albedo again by Monte Carlo; and the chi-square test of the sampled
+    /// directions against the pdf.
+    fn test_one(c: &BsdfCase, angle: usize, count: i32, seed: u64) -> bool {
+        let n = Vec3::new(0.0, 0.0, 1.0);
+        let bsdf = Bsdf::new(&c.m, n, n, Vec3::new(0.0, 0.0, 0.0), true);
+        let to = ANGLES[angle] * PI / 180.0;
+        let wo = Vec3::new(to.sin(), 0.0, to.cos());
+
+        let mut expected = vec![0.0f64; BINS_T * BINS_P];
+        let (pdf_integral, finite) = integrate_finite(&bsdf, wo, Some(&mut expected), 1.0);
+        let (reflected, _transmitted) = bsdf.delta_masses(wo);
+        let albedo = finite + luminance(reflected) as f64;
+
+        let mut observed = vec![0.0f64; expected.len()];
+        let (mut refused, mut deltas) = (0, 0);
+        let mut throughput = 0.0f64;
+        for k in 0..count {
+            let mut sampler =
+                AnySampler::pixel(k as _, 1, 0, 1, seed, crate::options::Sampler::Independent);
+            let u1 = sampler.next1();
+            let u2 = sampler.next2();
+            let Some(bs) = bsdf.sample(wo, u1, u2) else {
+                refused += 1;
+                continue;
+            };
+            throughput += (luminance(bs.f) * bs.wi.z.abs() / bs.pdf) as f64;
+            if bs.delta {
+                deltas += 1; /* the mirror: not on the pdf's grid */
+                continue;
+            }
+            observed[bin_of(bs.wi)] += 1.0;
+        }
+        for e in expected.iter_mut() {
+            *e *= count as f64;
+        }
+        let (p, stat, dof) = chi_square_p(&observed, &expected);
+        throughput /= count as f64;
+
+        /* The refused fraction is a binomial proportion: within 4 standard
+         * errors of the pdf's missing mass. A mirror coat's samples are in
+         * neither the pdf nor the refusals, so their share comes out first. */
+        let lost_finite = (1.0 - pdf_integral - deltas as f64 / count as f64).max(0.0);
+        let refused_fraction = refused as f64 / count as f64;
+        let se = ((lost_finite * (1.0 - lost_finite)).max(1e-12) / count as f64).sqrt();
+        let lost_ok = (refused_fraction - lost_finite).abs() <= 4.0 * se + 3e-3;
+        let expect = c.expect[angle];
+        let tolerance = c.tolerance + c.relative * expect;
+        let albedo_ok = (albedo - expect).abs() <= tolerance;
+        let mc_ok = (throughput - expect).abs() <= tolerance + 0.01;
+        let ok = if c.mc_only {
+            mc_ok
+        } else {
+            pdf_integral <= 1.002 && albedo_ok && mc_ok && lost_ok && p > CHI2_ALPHA
+        };
+        println!(
+            "{:<11} {:5.2} {:5.0}   {:7.4}  {:7.4} {:7.4}   {:7.4} {:7.4}  {:7.4}   {:8.1} {:5} {:>9}   {}{}",
+            c.model,
+            c.m.roughness as f64,
+            ANGLES[angle] as f64,
+            pdf_integral,
+            lost_finite,
+            refused_fraction,
+            albedo,
+            expect,
+            throughput,
+            stat,
+            dof,
+            g3(p),
+            if ok { "PASS" } else { "FAIL" },
+            if c.mc_only {
+                " (MC mean only: the lobe is narrower than the quadrature's cells)"
+            } else {
+                ""
+            }
+        );
+        ok
+    }
+
+    /// A transmissive material at one side and angle: the exact Fresnel term,
+    /// the finite part by quadrature (the pigment; a rough interface's
+    /// reflection and transmission too, the transmitted radiance scaled to
+    /// power by (eta_t / eta_i)^2) and the two deltas' masses when the interface
+    /// is smooth, the transmitted one as power; their sum against what the case
+    /// expects (1 for a white pigment under specular 1 at any transmission;
+    /// for every other material the reference renderer's total: a rough
+    /// interface loses to masking like the conductor); the same sum by Monte
+    /// Carlo from the samples' throughputs; the fraction reflected; and for a
+    /// rough interface the chi-square test of the sampled directions against
+    /// the pdf over the whole sphere and the refused fraction against the
+    /// pdf's missing mass, as test_one does. row is the side and angle: 0 to 4
+    /// outside, 5 to 9 inside.
+    struct DielectricCase {
+        model: &'static str,
+        m: RtMaterial,
+        /// the ten power totals the reference renderer returns, outside at the
+        /// five angles and then inside, matched within MATCH and the 0.003 of
+        /// the quadrature and the rough coat's lookup; None: exactly 1 at
+        /// every angle and side
+        expect: Option<&'static [f64; 10]>,
+    }
+
+    fn test_dielectric(
+        c: &DielectricCase,
+        entering: bool,
+        degrees: f32,
+        row: usize,
+        count: i32,
+        seed: u64,
+    ) -> bool {
+        let n = Vec3::new(0.0, 0.0, 1.0);
+        let bsdf = Bsdf::new(&c.m, n, n, Vec3::new(0.0, 0.0, 0.0), entering);
+        let to = degrees * PI / 180.0;
+        let wo = Vec3::new(to.sin(), 0.0, to.cos());
+        let (eta_i, eta_t) = if entering {
+            (1.0, c.m.ior)
+        } else {
+            (c.m.ior, 1.0)
+        };
+        let fresnel = exact_fresnel(to.cos(), eta_i, eta_t);
+        let rough = c.m.roughness * c.m.roughness >= MIRROR_ALPHA;
+        let eta_scale = (eta_t / eta_i) as f64 * (eta_t / eta_i) as f64; /* radiance to power across the interface */
+
+        let mut expected = vec![0.0f64; BINS_T * BINS_P];
+        let (pdf_integral, finite) = integrate_finite(
+            &bsdf,
+            wo,
+            if rough { Some(&mut expected) } else { None },
+            eta_scale,
+        );
+        let (reflected, transmitted) = bsdf.delta_masses(wo);
+        let total = finite + luminance(reflected) as f64 + luminance(transmitted) as f64;
+
+        let mut observed = vec![0.0f64; expected.len()];
+        let (mut reflects, mut refused, mut deltas) = (0, 0, 0);
+        let (mut power, mut power2) = (0.0f64, 0.0f64);
+        for k in 0..count {
+            let mut sampler =
+                AnySampler::pixel(k as _, 2, 0, 1, seed, crate::options::Sampler::Independent);
+            let u1 = sampler.next1();
+            let u2 = sampler.next2();
+            let Some(bs) = bsdf.sample(wo, u1, u2) else {
+                refused += 1;
+                continue;
+            };
+            let mut w = (luminance(bs.f) * bs.wi.z.abs() / bs.pdf) as f64;
+            if bs.wi.z < 0.0 {
+                w *= eta_scale;
+            }
+            if bs.wi.z > 0.0 && (bs.delta || rough) {
+                reflects += 1;
+            }
+            power += w;
+            power2 += w * w;
+            if bs.delta {
+                deltas += 1;
+                continue;
+            }
+            if rough {
+                observed[bin_of(bs.wi)] += 1.0;
+            }
+        }
+        let mc = power / count as f64;
+        let se = ((power2 / count as f64 - mc * mc).max(0.0) / count as f64).sqrt();
+        let fraction = reflects as f64 / count as f64;
+        let expect = match c.expect {
+            Some(totals) => totals[row],
+            None => 1.0,
+        };
+        let total_ok = (total - expect).abs()
+            <= if c.expect.is_some() {
+                0.003 + MATCH * expect
+            } else {
+                1e-3
+            };
+        let mc_ok = (mc - total).abs() <= 4.0 * se + 1e-3;
+        let mut ok = pdf_integral <= 1.002 && total_ok && mc_ok;
+        let mut tail = String::new();
+        if rough {
+            for e in expected.iter_mut() {
+                *e *= count as f64;
+            }
+            let (p, stat, dof) = chi_square_p(&observed, &expected);
+            let lost_finite = (1.0 - pdf_integral - deltas as f64 / count as f64).max(0.0);
+            let refused_fraction = refused as f64 / count as f64;
+            let se2 = ((lost_finite * (1.0 - lost_finite)).max(1e-12) / count as f64).sqrt();
+            let lost_ok = (refused_fraction - lost_finite).abs() <= 4.0 * se2 + 3e-3;
+            ok = ok && lost_ok && p > CHI2_ALPHA;
+            tail = format!(
+                "   chi2 {:8.1} dof {:4} p {:>9}  refused {:.4} of {:.4} missing",
+                stat,
+                dof,
+                g3(p),
+                refused_fraction,
+                lost_finite
+            );
+        }
+        println!(
+            "{:<9} {:5.2} {:<7} {:5.0}   {:7.4}   {:7.4} {:7.4} {:7.4}   {:7.4} {:7.4}   {:7.4}   {:7.4}   {}{}",
+            c.model,
+            c.m.roughness as f64,
+            if entering { "outside" } else { "inside" },
+            degrees as f64,
+            fresnel as f64,
+            luminance(reflected) as f64,
+            luminance(transmitted) as f64,
+            finite,
+            total,
+            expect,
+            mc,
+            fraction,
+            if ok { "PASS" } else { "FAIL" },
+            tail
+        );
+        ok
+    }
+
+    /* What the reference renderer returns where the model has no closed form
+     * (the HW4 handout's model, by the quadrature above): the opaque models'
+     * albedos at 0, 30, 60 and 80 degrees, and the transmissive materials'
+     * totals outside at 0, 30, 45, 60 and 80 degrees and then inside. Your
+     * BSDF returns the same numbers, within MATCH. */
+    const CONDUCTOR: [[f64; 4]; 4] = [
+        [0.9983, 0.9980, 0.9955, 0.9681], /* roughness 0.2 */
+        [0.9819, 0.9785, 0.9543, 0.8819], /* 0.35 */
+        [0.9158, 0.9041, 0.8573, 0.8556], /* 0.5 */
+        [0.6269, 0.6280, 0.6632, 0.7889], /* 0.75 */
+    ];
+    const COATED: [[f64; 4]; 3] = [
+        [0.9991, 0.9990, 0.9977, 0.9844], /* roughness 0.2 */
+        [0.9580, 0.9521, 0.9286, 0.9281], /* 0.5 */
+        [0.6534, 0.6676, 0.7253, 0.8341], /* 1 */
+    ];
+    const DARK: [f64; 4] = [0.2317, 0.2318, 0.2561, 0.4218];
+    const BLACK_HALF: [f64; 10] = [
+        0.5200, 0.5208, 0.5251, 0.5446, 0.6939, 0.5200, 0.5276, 1.0000, 1.0000, 1.0000,
+    ];
+    const HONEY_HALF: [f64; 10] = [
+        0.6906, 0.6911, 0.6939, 0.7064, 0.8026, 0.6906, 0.6955, 1.0000, 1.0000, 1.0000,
+    ];
+    const DULL_HALF: [f64; 10] = [
+        0.9600, 0.9585, 0.9498, 0.9108, 0.6123, 0.9600, 0.9448, 0.0000, 0.0000, 0.0000,
+    ];
+    const INDEX_ONE: [f64; 10] = [
+        0.9000, 0.9000, 0.9000, 0.9000, 0.9000, 0.9000, 0.9000, 0.9000, 0.9000, 0.9000,
+    ];
+    const FROST_20: [f64; 10] = [
+        1.0002, 0.9997, 0.9995, 0.9988, 0.9826, 0.9985, 0.9978, 0.9949, 0.9947, 0.9661,
+    ];
+    const FROST_35: [f64; 10] = [
+        0.9983, 0.9973, 0.9951, 0.9885, 0.9361, 0.9833, 0.9774, 0.9576, 0.9455, 0.8641,
+    ];
+    const FROST_50: [f64; 10] = [
+        0.9921, 0.9880, 0.9797, 0.9608, 0.9128, 0.9292, 0.9064, 0.8642, 0.8271, 0.7955,
+    ];
+    const FROST_100: [f64; 10] = [
+        0.8933, 0.8545, 0.8022, 0.7422, 0.7086, 0.4171, 0.4550, 0.4949, 0.5128, 0.4969,
+    ];
+    const FROST_HALF: [f64; 10] = [
+        0.9961, 0.9958, 0.9952, 0.9934, 0.9704, 0.9921, 0.9904, 0.9846, 0.9817, 0.9435,
+    ];
+    const HONEY_FROST: [f64; 10] = [
+        0.6880, 0.6884, 0.6909, 0.7012, 0.7433, 0.6858, 0.7027, 0.9221, 0.9714, 0.9228,
+    ];
+    const WATER: [f64; 10] = [
+        0.6530, 0.6521, 0.6527, 0.6557, 0.6785, 0.6522, 0.6522, 0.6661, 0.7478, 0.7389,
+    ];
+
+    /// A material from its albedo, specular, roughness, metallic, transmission
+    /// and ior, with no emission.
+    const fn material(
+        albedo: Vec3,
+        specular: Vec3,
+        roughness: f32,
+        metallic: f32,
+        transmission: f32,
+        ior: f32,
+    ) -> RtMaterial {
+        RtMaterial {
+            albedo,
+            specular,
+            roughness,
+            metallic,
+            transmission,
+            ior,
+            emission: Vec3::broadcast(0.),
+        }
+    }
+
+    /// The number an argument starts with, 0 if it starts with none.
+    fn leading_int(s: &str) -> i32 {
+        let digits: String = s
+            .trim_start()
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
+        digits.parse().unwrap_or(0)
+    }
+
+    /// --bsdftest [N] (HW4 handout): every opaque model at several
+    /// roughnesses and angles, N samples each (default 400,000), the white
+    /// pigments expecting exactly 1, the closed form at alpha 1, F0 1, the
+    /// other models the reference renderer's albedo; then the transmissive
+    /// materials, the smooth interface's deltas and the pigment under it,
+    /// from both sides.
+    pub fn run_bsdf_test(o: &Options) -> i32 {
+        let mut count = 400000;
+        for a in &o.bsdf_test_args {
+            if leading_int(a) > 0 {
+                count = leading_int(a);
+            }
+        }
+
+        const ONE: [f64; 4] = [1.0; 4];
+        const HALF: [f64; 4] = [0.5; 4];
+        let mut closed_form = [0.0f64; 4];
+        for a in 0..4 {
+            let mu = (ANGLES[a] * PI / 180.0).cos() as f64;
+            closed_form[a] = 1.0 - mu * ((1.0 + mu) / mu).ln(); /* E_s at alpha 1, F = 1 */
+        }
+        let mut cases: Vec<BsdfCase> = Vec::new();
+        let mut add = |model: &'static str,
+                       m: RtMaterial,
+                       expect: [f64; 4],
+                       tolerance: f64,
+                       relative: f64| {
+            /* The quadrature's cells are 0.05 x 0.25 degrees; a lobe of alpha
+             * under 0.02 (about a degree wide) is not resolved by them, and
+             * its rows are judged by the Monte Carlo mean alone. */
+            let alpha = m.roughness * m.roughness;
+            let mc_only = m.specular[0] > 0.0 && alpha >= MIRROR_ALPHA && alpha < 0.02;
+            cases.push(BsdfCase {
+                model,
+                m,
+                expect,
+                tolerance,
+                relative,
+                mc_only,
+            });
+        };
+        /* The table's lookup is good to 0.005; the quadrature here to about
+         * 0.001. */
+        const TABLE: f64 = 0.006;
+        const EXACT: f64 = 0.002;
+        let (black, white, grey) = (Vec3::zero(), Vec3::one(), Vec3::broadcast(0.5));
+        let f04 = Vec3::broadcast(0.04);
+        add(
+            "lambert",
+            material(white, black, 1.0, 0.0, 0.0, 1.5),
+            ONE,
+            EXACT,
+            0.0,
+        );
+        add(
+            "lambert",
+            material(grey, black, 0.3, 0.0, 0.0, 1.5),
+            HALF,
+            EXACT,
+            0.0,
+        );
+        const CONDUCTOR_ROUGHNESS: [f32; 4] = [0.2, 0.35, 0.5, 0.75];
+        for i in 0..4 {
+            /* no closed form: the reference renderer's albedo */
+            add(
+                "conductor",
+                material(black, white, CONDUCTOR_ROUGHNESS[i], 1.0, 0.0, 1.5),
+                CONDUCTOR[i],
+                EXACT,
+                MATCH,
+            );
+        }
+        add(
+            "conductor",
+            material(black, white, 1.0, 1.0, 0.0, 1.5),
+            closed_form,
+            EXACT,
+            0.0,
+        ); /* 1 - mu ln((1 + mu) / mu) */
+        const COATED_ROUGHNESS: [f32; 3] = [0.2, 0.5, 1.0];
+        for i in 0..3 {
+            add(
+                "coated",
+                material(grey, white, COATED_ROUGHNESS[i], 0.0, 0.0, 1.5),
+                COATED[i],
+                EXACT,
+                MATCH,
+            );
+        }
+        for r in [0.1, 0.15, 0.2, 0.5, 1.0] {
+            /* the white pigment under a 0.04 coat: exactly 1 */
+            add(
+                "white/04",
+                material(white, f04, r, 0.0, 0.0, 1.5),
+                ONE,
+                TABLE,
+                0.0,
+            );
+        }
+        for r in [0.2, 1.0] {
+            /* under a fully reflecting rough coat: the pigment supplies the loss */
+            add(
+                "white/1",
+                material(white, white, r, 0.0, 0.0, 1.5),
+                ONE,
+                TABLE,
+                0.0,
+            );
+        }
+        add(
+            "white/04",
+            material(white, f04, 0.0, 0.0, 0.0, 1.5),
+            ONE,
+            EXACT,
+            0.0,
+        ); /* the mirror coat */
+        add(
+            "white/1",
+            material(white, white, 0.0, 0.0, 0.0, 1.5),
+            ONE,
+            EXACT,
+            0.0,
+        ); /* nothing reaches the pigment */
+        add(
+            "white/rgb",
+            material(white, Vec3::new(1.0, 0.5, 0.0), 0.0, 0.0, 0.0, 1.5),
+            ONE,
+            EXACT,
+            0.0,
+        ); /* a channel at each endpoint */
+        add(
+            "white/rgb",
+            material(white, Vec3::new(1.0, 0.5, 0.0), 0.5, 0.0, 0.0, 1.5),
+            ONE,
+            TABLE,
+            0.0,
+        );
+        add(
+            "dark/04",
+            material([0.2; 3].into(), f04, 0.3, 0.0, 0.0, 1.5),
+            DARK,
+            EXACT,
+            MATCH,
+        );
+        add(
+            "white/04",
+            material(white, f04, 0.032, 0.0, 0.0, 1.5),
+            ONE,
+            TABLE,
+            0.0,
+        ); /* just above the mirror threshold */
+        add(
+            "white/04",
+            material(white, f04, 0.031, 0.0, 0.0, 1.5),
+            ONE,
+            EXACT,
+            0.0,
+        ); /* just below it */
+
+        print!(
+            "Opaque BSDFs: the integrals of pdf and of f cos (luminance) over the sphere by quadrature, the\n\
+         pdf's missing mass against the fraction of samples refused, the albedo (f cos plus a mirror's\n\
+         mass) against what the model expects, the mean throughput of {} samples (the albedo again,\n\
+         by Monte Carlo), and the chi-square test of the sampled directions against the pdf. A white\n\
+         pigment under any coat returns exactly 1; the conductor at roughness 1 the closed form\n\
+         1 - mu ln((1 + mu) / mu) (0.3069 head on); the other conductors, the grey pigment under a coat\n\
+         (coated, dark/04) the reference renderer's albedo, which yours must match within 1 percent.\n\n",
+            count
+        );
+        println!(
+            "model       rough theta   int pdf  missing refused    albedo  expect   MC mean       chi2   dof         p"
+        );
+        let mut failed = 0;
+        for c in &cases {
+            for a in 0..4 {
+                if !test_one(c, a, count, o.seed) {
+                    failed += 1;
+                }
+            }
+        }
+
+        /* The table and the coupling at the closed form: E_s(1) and Ebar at
+         * alpha 1, F0 1 straight from the lookup. */
+        {
+            let e1 = ggx_albedo(1.0, 1.0, Vec3::one()).x as f64;
+            let ebar = ggx_albedo_average(1.0, Vec3::one()).x as f64;
+            let ln2 = 2.0f64.ln();
+            println!(
+                "\nThe table at roughness 1, F0 1: E_s(1) {:.5} (closed form 1 - ln 2 = {:.5}), Ebar {:.5} (4/3 (1 - ln 2) = \
+             {:.5}); 1 - Ebar = {:.4}, the denominator of a fully reflecting rough coat, far from 0",
+                e1,
+                1.0 - ln2,
+                ebar,
+                4.0 / 3.0 * (1.0 - ln2),
+                1.0 - ebar
+            );
+            if (e1 - (1.0 - ln2)).abs() > 0.003 || (ebar - 4.0 / 3.0 * (1.0 - ln2)).abs() > 0.003 {
+                println!("  FAIL: the table disagrees with the closed form");
+                failed += 1;
+            }
+        }
+
+        /* Transmissive materials: the pigment by quadrature, the deltas' masses
+         * (transmission as power), and the samples' throughputs. */
+        let honey = Vec3::new(0.9f32, 0.6, 0.1);
+        let glass = [
+            DielectricCase {
+                model: "glass",
+                m: material(black, white, 0.0, 0.0, 1.0, 1.5),
+                expect: None,
+            },
+            DielectricCase {
+                model: "blend/.5",
+                m: material(white, white, 0.0, 0.0, 0.5, 1.5),
+                expect: None,
+            },
+            DielectricCase {
+                model: "blend/.001",
+                m: material(white, white, 0.0, 0.0, 0.001, 1.5),
+                expect: None,
+            },
+            DielectricCase {
+                model: "blend/.999",
+                m: material(white, white, 0.0, 0.0, 0.999, 1.5),
+                expect: None,
+            },
+            DielectricCase {
+                model: "black/.5",
+                m: material(black, white, 0.0, 0.0, 0.5, 1.5),
+                expect: Some(&BLACK_HALF),
+            },
+            DielectricCase {
+                model: "honey/.5",
+                m: material(honey, white, 0.0, 0.0, 0.5, 1.5),
+                expect: Some(&HONEY_HALF),
+            },
+            /* specular 0: the reflection taken away */
+            DielectricCase {
+                model: "dull/.5",
+                m: material(white, black, 0.0, 0.0, 0.5, 1.5),
+                expect: Some(&DULL_HALF),
+            },
+            DielectricCase {
+                model: "blend/1.1",
+                m: material(white, white, 0.0, 0.0, 0.5, 1.1),
+                expect: None,
+            },
+            /* index 1, as the picture glass of BarbershopSunOnly: the given
+             * frosted glass refuses it whatever the roughness, so it is the
+             * smooth interface with F = 0. Nothing is reflected, 0.8 goes
+             * straight through, and the grey pigment returns the rest, 0.2 x 0.5. */
+            DielectricCase {
+                model: "ior1/.8",
+                m: material([0.5; 3].into(), white, 0.49, 0.0, 0.8, 1.0),
+                expect: Some(&INDEX_ONE),
+            },
+            /* rough interfaces: plain frosted glass at four roughnesses, under
+             * 1 (masking's loss, as the conductor's), a white pigment under a
+             * rough interface, honey, and water seen at a pool's angles */
+            DielectricCase {
+                model: "frost",
+                m: material(black, white, 0.2, 0.0, 1.0, 1.5),
+                expect: Some(&FROST_20),
+            },
+            DielectricCase {
+                model: "frost",
+                m: material(black, white, 0.35, 0.0, 1.0, 1.5),
+                expect: Some(&FROST_35),
+            },
+            DielectricCase {
+                model: "frost",
+                m: material(black, white, 0.5, 0.0, 1.0, 1.5),
+                expect: Some(&FROST_50),
+            },
+            DielectricCase {
+                model: "frost",
+                m: material(black, white, 1.0, 0.0, 1.0, 1.5),
+                expect: Some(&FROST_100),
+            },
+            DielectricCase {
+                model: "frost/.5",
+                m: material(white, white, 0.3, 0.0, 0.5, 1.5),
+                expect: Some(&FROST_HALF),
+            },
+            DielectricCase {
+                model: "honeyfr",
+                m: material(honey, white, 0.3, 0.0, 0.5, 1.5),
+                expect: Some(&HONEY_FROST),
+            },
+            DielectricCase {
+                model: "water",
+                m: material(black, [0.75; 3].into(), 0.16, 0.0, 0.65, 1.33),
+                expect: Some(&WATER),
+            },
+        ];
+        print!(
+            "\nTransmissive materials, ior as given: the exact Fresnel term F at wo; the masses of the two deltas\n\
+         (ks F reflected, kt (1 - F) transmitted, as power) and the finite part's albedo by quadrature (the\n\
+         pigment; a rough interface's reflection and transmission too, the latter as power); their sum\n\
+         against what the model expects (a white pigment under a smooth interface of specular 1 totals 1\n\
+         at every transmission, from both sides, total internal reflection included; every other\n\
+         material the reference renderer's total, which yours must match within 1 percent and the 0.003\n\
+         of the quadrature and the rough coat's lookup); the\n\
+         same by Monte Carlo (the samples' throughputs, the refracted ones scaled to\n\
+         power); the fraction reflected; for a rough interface the chi-square test of the sampled\n\
+         directions against the pdf over the sphere, and the refused fraction against the pdf's missing\n\
+         mass.\n\n"
+        );
+        println!(
+            "model     rough side    theta   Fresnel   reflect transmit  finite     total expect   MC mean   reflected"
+        );
+        const GLASS_ANGLES: [f32; 5] = [0.0, 30.0, 45.0, 60.0, 80.0];
+        for c in &glass {
+            for side in 0..2 {
+                for a in 0..5 {
+                    if !test_dielectric(c, side == 0, GLASS_ANGLES[a], side * 5 + a, count, o.seed)
+                    {
+                        failed += 1;
+                    }
+                }
+            }
+        }
+
+        println!(
+            "\n{}",
+            if failed > 0 {
+                "SOME TESTS FAILED (a lone chi-square failure with p near 1e-4 can be chance: rerun with another --seed)"
+            } else {
+                "all pass"
+            }
+        );
+        if failed > 0 { 1 } else { 0 }
+    }
+}

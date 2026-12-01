@@ -157,11 +157,16 @@ pub mod test {
     use std::io::{BufWriter, Write};
 
     use super::*;
+    use crate::utils::bsdf;
     use crate::{options::Options, utils::samplers::AnySampler};
 
     pub fn run_warp_test(o: &Options) -> i32 {
         let w = o.warp.as_str();
         let param = o.warp_param;
+        if w == "ggx" && !(param > 0.0 && param <= 1.0) {
+            eprintln!("--warptest ggx: alpha must be in (0, 1], not {}", param);
+            return 1;
+        }
         if w == "uniform_cone" && !(param >= -1.0 && param < 1.0) {
             eprintln!(
                 "--warptest uniform_cone: cosThetaMax must be in [-1, 1), not {}",
@@ -176,11 +181,17 @@ pub mod test {
             );
             return 1;
         }
-        let name = o.sampler.unwrap_or(crate::options::Sampler::Independent);
         let stdout = std::io::stdout();
         let mut out = BufWriter::with_capacity(1 << 16, stdout.lock());
         for i in 0..o.warp_count {
-            let mut sampler = AnySampler::pixel(0, 0, i as _, o.warp_count as _, o.seed, name);
+            let mut sampler = AnySampler::pixel(
+                0,
+                0,
+                i as _,
+                o.warp_count as _,
+                o.seed,
+                o.sampler.unwrap_or(crate::options::Sampler::Independent),
+            );
             let u = sampler.next2();
             let (p, pdf) = match w {
                 "disk" => (sample_concentric_disk(u), concentric_disk_pdf()),
@@ -192,7 +203,7 @@ pub mod test {
                 "uniform_cone" => {
                     let p = sample_uniform_cone(u, 1. - param);
                     let pdf = if p.z >= param {
-                        uniform_cone_pdf(1. - param)
+                        uniform_cone_pdf(param)
                     } else {
                         0.0
                     };
@@ -202,6 +213,12 @@ pub mod test {
                 "phong" => {
                     let p = sample_phong_lobe(u, param);
                     (p, phong_lobe_pdf(p.z, param))
+                }
+                "ggx" => {
+                    /* GGX's visible normals for wo along the normal, where they
+                     * are distributed as D(wm) cos(theta_m). */
+                    let p = bsdf::sample_ggx_visible_normal(Vec3::unit_z(), param, u);
+                    (p, bsdf::ggx_d(p, param) * p.z)
                 }
                 _ => {
                     eprintln!("--warptest: no warp '{}'", w);

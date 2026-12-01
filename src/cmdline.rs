@@ -167,49 +167,15 @@ const COOK_RENDERS_AGAIN: &[&str] = &[
     "Chess",
     "FishyCat",
 ];
+/// kajiya renders an earlier scene again only where it shows what the
+/// earlier integrators cannot, light that arrives by a bounce: five of
+/// HW2's scenes, none of HW3's.
 const KAJIYA_RENDERS_AGAIN: &[&str] = &[
-    /* HW2's */
-    "Spheres",
-    "Ellipsoids",
-    "WhittedSpheres",
     "CornellBox",
     "CornellBoxSpheres",
-    "Earth",
-    "Cutout",
-    "Nested",
-    "Bunny",
-    "BallOnSlab",
-    "Molecule",
-    "MoleculeMovie",
-    "FunWithRefraction",
-    "FunWithRefractionMovie",
-    "VertexColors",
-    "Lucy",
-    "Skylight",
-    "Aliasing",
-    "GlossySweep",
-    "Aliasing_64",
-    "Dragon",
-    "Stadium",
-    "Forest",
-    "WhiteLands",
     "BarcelonaPavilionSunOnly",
     "SanMiguel",
-    "Crown",
     "BarbershopSunOnly",
-    /* HW3's */
-    "SphereLight",
-    "SphereLightInside",
-    "QuadLight",
-    "GlossyFurnace",
-    "FrostedEarth",
-    "Convergence",
-    "FocusSweep",
-    "ManyLights",
-    "MagicalClock",
-    "MotionBlur",
-    "MotionBlurPan",
-    "MoleculeFastMovie",
 ];
 /// HW3's twins of Aliasing and DepthOfField_mid, in HW2's folder: they
 /// differ only in what whitted ignores (the sample count, the lens).
@@ -625,7 +591,7 @@ pub fn parse_command_line(args: &[String], tables: &[SceneTable]) -> String {
             fail(&format!("{} renders nothing: drop '{}'", test, s));
         }
         std::process::exit(if o.bsdf_test {
-            unimplemented!("bsdf_test bsdf test")
+            crate::utils::bsdf::test::run_bsdf_test(&o)
         } else {
             crate::utils::warp::test::run_warp_test(&o)
         });
