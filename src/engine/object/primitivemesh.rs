@@ -166,7 +166,6 @@ impl Primitive for Mesh {
             }
             ray.hit(hit);
         }
-        ray.sampler = oray.sampler;
     }
 }
 

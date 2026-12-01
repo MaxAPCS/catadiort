@@ -411,20 +411,20 @@ pub extern "C" fn rtWorldEnd() {
             let screen = match o.integrator {
                 Integrator::Whitted => {
                     let whit = integrators::Whitted;
-                    let mut screen = Screen::create(&whit, frame, &basis, res, hslice);
+                    let mut screen =
+                        Screen::create(&whit, s.sampler, seed, frame, &basis, res, hslice);
                     screen.process(&whit, &world, s.max_depth);
                     screen
                 }
                 Integrator::Cook => {
                     let cook = integrators::Cook {
-                        seed,
-                        sampler: s.sampler,
                         lens_radius: s.lens_radius,
                         focus_distance: s.focus_distance,
                         ao_distance: s.ao_distance,
                         light_samples,
                     };
-                    let mut screen = Screen::create(&cook, frame, &basis, res, hslice);
+                    let mut screen =
+                        Screen::create(&cook, s.sampler, seed, frame, &basis, res, hslice);
                     screen.process(&cook, &world, s.max_depth);
                     screen
                 }

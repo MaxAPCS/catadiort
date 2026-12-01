@@ -1,9 +1,8 @@
-use ultraviolet::{Vec2, Vec2x4};
-use wide::{f32x4, u32x4};
+use ultraviolet::Vec2;
 
 use crate::utils::hashing::*;
 
-trait Sampler: Send {
+trait Sampler: Sync + Send {
     fn pixel(x: u32, y: u32, n: u32, spp: u16, seed: u64) -> Self
     where
         Self: Sized;
@@ -13,54 +12,6 @@ trait Sampler: Send {
     fn skip(&mut self, n: u64);
 }
 
-#[derive(Clone, Default)]
-pub struct AnySamplerx4([AnySampler; 4]);
-impl AnySamplerx4 {
-    pub fn pixel(
-        x: u32x4,
-        y: u32x4,
-        n: u32x4,
-        spp: u16,
-        seed: u64,
-        sampler: crate::options::Sampler,
-    ) -> Self {
-        let x = x.as_array_ref();
-        let y = y.as_array_ref();
-        let n = n.as_array_ref();
-        Self(core::array::from_fn(|i| {
-            AnySampler::pixel(x[i], y[i], n[i], spp, seed, sampler)
-        }))
-    }
-
-    #[inline]
-    pub fn next1(&mut self) -> f32x4 {
-        core::array::from_fn(|i| self.0[i].next1()).into()
-    }
-
-    #[inline]
-    pub fn next2(&mut self) -> Vec2x4 {
-        core::array::from_fn(|i| self.0[i].next2()).into()
-    }
-
-    // #[inline]
-    // pub fn skip(&mut self, n: u64) {
-    //     for s in &mut self.0 {
-    //         s.skip(n);
-    //     }
-    // }
-}
-impl Into<[AnySampler; 4]> for AnySamplerx4 {
-    fn into(self) -> [AnySampler; 4] {
-        self.0
-    }
-}
-impl From<[AnySampler; 4]> for AnySamplerx4 {
-    fn from(value: [AnySampler; 4]) -> Self {
-        Self(value)
-    }
-}
-
-#[derive(Clone)]
 pub enum AnySampler {
     Center(Center),
     Independent(Independent),
@@ -70,7 +21,7 @@ pub enum AnySampler {
 }
 impl AnySampler {
     #[inline]
-    pub(super) fn pixel(
+    pub fn pixel(
         x: u32,
         y: u32,
         n: u32,
@@ -92,7 +43,7 @@ impl AnySampler {
     }
 
     #[inline]
-    fn next1(&mut self) -> f32 {
+    pub fn next1(&mut self) -> f32 {
         match self {
             Self::Center(inner) => inner.next1(),
             Self::Independent(inner) => inner.next1(),
@@ -130,7 +81,7 @@ impl Default for AnySampler {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub struct Center;
 impl Sampler for Center {
     #[inline]
@@ -155,7 +106,6 @@ impl Sampler for Center {
     fn skip(&mut self, _n: u64) {}
 }
 
-#[derive(Clone)]
 pub struct Independent {
     rng: Pcg32,
     seed: u64,
@@ -192,7 +142,6 @@ impl Sampler for Independent {
     }
 }
 
-#[derive(Clone)]
 pub struct Stratified {
     rng: Pcg32,
     seed: u64,
@@ -255,7 +204,6 @@ impl Stratified {
     }
 }
 
-#[derive(Clone)]
 pub struct Halton {
     index: u32,
     hash: u64,
@@ -305,7 +253,6 @@ impl Halton {
     }
 }
 
-#[derive(Clone)]
 pub struct Sobol {
     index: u32,
     hash: u64,

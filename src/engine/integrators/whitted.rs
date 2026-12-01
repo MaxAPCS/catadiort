@@ -2,7 +2,6 @@ use ultraviolet::{Vec3, Vec3x4};
 
 use super::{Integrator, RECAST_EPSILON};
 use crate::engine::{MEDIUM_IOR, ScreenBasis, World, ray, wider};
-use crate::utils::samplers;
 
 pub struct Whitted;
 
@@ -14,15 +13,14 @@ impl Integrator for Whitted {
         res: (u32, u32, u32),
         i: wide::u32x4,
         j: wide::u32x4,
-        _ni: wide::u32x4,
-        _nj: wide::u32x4,
+        _n: wide::u32x4,
+        _spls: [&mut crate::utils::samplers::AnySampler; 4],
     ) -> ray::Rayx4 {
         let x = (wider::cast_f32x4(i) + 0.5) / res.0 as f32;
         let y = (wider::cast_f32x4(j) + 0.5) / res.1 as f32;
         ray::Rayx4::new(
             basis.eyepos,
             (basis.tofwd + (1. - 2. * y) * basis.totop + (2. * x - 1.) * basis.torgh).normalized(),
-            samplers::AnySamplerx4::default(),
         )
     }
 
@@ -30,34 +28,28 @@ impl Integrator for Whitted {
     fn integrate(
         &self,
         world: &World,
-        idxs: [u32; 4],
         wghs: Vec3x4,
         rays: ray::Rayx4,
+        _spls: [&std::sync::Mutex<crate::utils::samplers::AnySampler>; 4],
         depth: u16,
-    ) -> (
-        ([u32; 4], [Vec3; 4]),
-        smallvec::SmallVec<[(u32, Vec3, Vec3, Vec3, samplers::AnySampler); 8]>,
-    ) {
-        let mut children = smallvec::SmallVec::new();
+    ) -> ([Vec3; 4], [smallvec::SmallVec<[(Vec3, Vec3, Vec3); 2]>; 4]) {
+        let mut children = [const { smallvec::SmallVec::new_const() }; 4];
         let rwdir = rays.dir;
         let Some(hits) = rays.get() else {
-            return (
-                (idxs, (wghs * world.sample_environmentx4(rwdir)).into()),
-                children,
-            );
+            return ((wghs * world.sample_environmentx4(rwdir)).into(), children);
         };
-        let mut out = [Vec3::zero(); 4];
+
+        let mut contribs = [Vec3::zero(); 4];
         let wghs: [Vec3; 4] = wghs.into();
         let hits: [ray::Hit; 4] = hits.into();
         for (i, mut hit) in hits.into_iter().enumerate() {
-            let idx = idxs[i];
             let wgh = wghs[i];
 
             if wgh.component_max() <= 0. {
                 continue;
             }
             if hit.t.is_nan() {
-                out[i] = wgh * world.sample_environment(hit.wdir);
+                contribs[i] = wgh * world.sample_environment(hit.wdir);
                 continue;
             }
 
@@ -97,7 +89,7 @@ impl Integrator for Whitted {
                         .max(0.)
                         .powf(phongexp)
             }
-            out[i] = wgh
+            contribs[i] = wgh
                 * ((1. - matr.transmission)
                     * matr.albedo
                     * (world.ambientcolor + diffuse * core::f32::consts::FRAC_1_PI)
@@ -109,13 +101,11 @@ impl Integrator for Whitted {
             const RECIP_0D15: f32 = 0.15f32.recip();
             if matr.transmission == 0. && matr.roughness < SQRT_0D15 && matr.specs() {
                 let reflectdir = hit.wdir.reflected(hit.norm);
-                children.push((
-                    idx,
+                children[i].push((
                     wgh * matr.specular
                         * (1. - matr.roughness * matr.roughness * RECIP_0D15).max(0.),
                     hit.wpos + wider::copysign(hit.wnorm, reflectdir) * RECAST_EPSILON,
                     reflectdir,
-                    samplers::AnySampler::default(),
                 ))
             }
 
@@ -124,25 +114,21 @@ impl Integrator for Whitted {
                 let (fresnel, refractdir) =
                     refraction(hit.wdir, hit.norm, matr.ior, hit.wnorm.dot(hit.wdir) <= 0.);
                 let reflectdir = hit.wdir.reflected(hit.norm);
-                children.push((
-                    idx,
+                children[i].push((
                     wgh * matr.specular * fresnel,
                     hit.wpos + wider::copysign(hit.wnorm, reflectdir) * RECAST_EPSILON,
                     reflectdir,
-                    samplers::AnySampler::default(),
                 ));
                 if !refractdir.x.is_nan() {
-                    children.push((
-                        idx,
+                    children[i].push((
                         wgh * matr.transmission * (1. - fresnel),
                         hit.wpos + wider::copysign(hit.wnorm, refractdir) * RECAST_EPSILON,
                         refractdir,
-                        samplers::AnySampler::default(),
                     ));
                 }
             }
         }
-        ((idxs, out), children)
+        (contribs, children)
     }
 }
 

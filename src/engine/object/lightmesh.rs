@@ -66,7 +66,10 @@ impl Light for MeshLight {
         // Sample Indexing Worldspace Area
         let swarea = (uv.x * twarea).min(twarea);
         // Sampled Index
-        let sidx = self.warea.partition_point(|&c| c <= swarea);
+        let sidx = self
+            .warea
+            .partition_point(|&c| c <= swarea)
+            .min(self.warea.len() - 1);
         // Sampled Objectspace Triangle
         let sotri = &self.otris[sidx];
         // Previous Triangle Worldspace Area

@@ -1,4 +1,6 @@
-use ultraviolet::{Vec3, Vec3x4};
+use std::sync::Mutex;
+
+use ultraviolet::{Vec2x4, Vec3, Vec3x4};
 use wide::f32x4;
 
 use super::{Integrator, RECAST_EPSILON, whitted};
@@ -6,8 +8,6 @@ use crate::engine::{MEDIUM_IOR, ScreenBasis, World, ray, wider};
 use crate::utils::{ggx_albedo, samplers, warp};
 
 pub struct Cook {
-    pub seed: u64,
-    pub sampler: crate::options::Sampler,
     pub lens_radius: f32,
     pub focus_distance: f32,
     pub ao_distance: f32,
@@ -22,13 +22,10 @@ impl Integrator for Cook {
         res: (u32, u32, u32),
         i: wide::u32x4,
         j: wide::u32x4,
-        ni: wide::u32x4,
-        nj: wide::u32x4,
+        _n: wide::u32x4,
+        spls: [&mut samplers::AnySampler; 4],
     ) -> ray::Rayx4 {
-        let n = nj * res.2 + ni;
-        let mut rayspl =
-            samplers::AnySamplerx4::pixel(i, j, n, (res.2 * res.2) as _, self.seed, self.sampler);
-        let film = rayspl.next2();
+        let film: Vec2x4 = core::array::from_fn(|i| spls[i].next2()).into();
         let x = (wider::cast_f32x4(i) + film.x) / res.0 as f32;
         let y = (wider::cast_f32x4(j) + film.y) / res.1 as f32;
 
@@ -36,7 +33,7 @@ impl Integrator for Cook {
         let mut raydir =
             (basis.tofwd + (1. - 2. * y) * basis.totop + (2. * x - 1.) * basis.torgh).normalized();
 
-        let lens = warp::sample_concentric_diskx4(rayspl.next2());
+        let lens = warp::sample_concentric_diskx4(core::array::from_fn(|i| spls[i].next2()).into());
         if self.lens_radius > 0. {
             raysrc = basis.eyepos
                 + (basis.totop * lens.y + basis.torgh * lens.x) * f32x4::splat(self.lens_radius);
@@ -44,45 +41,36 @@ impl Integrator for Cook {
             raydir = (lensdst - raysrc).normalized();
         }
 
-        let _time = rayspl.next1();
+        let _time: f32x4 = core::array::from_fn(|i| spls[i].next1()).into();
 
-        ray::Rayx4::new(raysrc, raydir, rayspl)
+        ray::Rayx4::new(raysrc, raydir)
     }
 
     #[inline]
     fn integrate(
         &self,
         world: &World,
-        idxs: [u32; 4],
         wghs: Vec3x4,
-        mut rays: ray::Rayx4,
+        rays: ray::Rayx4,
+        spls: [&Mutex<samplers::AnySampler>; 4],
         depth: u16,
-    ) -> (
-        ([u32; 4], [Vec3; 4]),
-        smallvec::SmallVec<[(u32, Vec3, Vec3, Vec3, samplers::AnySampler); 8]>,
-    ) {
-        let mut children = smallvec::SmallVec::new();
+    ) -> ([Vec3; 4], [smallvec::SmallVec<[(Vec3, Vec3, Vec3); 2]>; 4]) {
+        let mut children = [const { smallvec::SmallVec::new_const() }; 4];
         let rwdir = rays.dir;
-        let mut samplers: [_; 4] = core::mem::take(&mut rays.sampler).into();
         let Some(hits) = rays.get() else {
-            return (
-                (idxs, (wghs * world.sample_environmentx4(rwdir)).into()),
-                children,
-            );
+            return ((wghs * world.sample_environmentx4(rwdir)).into(), children);
         };
 
-        let mut out = [Vec3::zero(); 4];
+        let mut contribs = [Vec3::zero(); 4];
         let wghs: [_; 4] = wghs.into();
         let hits: [_; 4] = hits.into();
         for (i, mut hit) in hits.into_iter().enumerate() {
-            let idx = idxs[i];
             let wgh = wghs[i];
-
             if wgh.component_max() <= 0. {
                 continue;
             }
             if hit.t.is_nan() {
-                out[i] = wgh * world.sample_environment(hit.wdir);
+                contribs[i] = wgh * world.sample_environment(hit.wdir);
                 continue;
             }
 
@@ -101,12 +89,11 @@ impl Integrator for Cook {
             let wnormf = wider::copysign(hit.wnorm, -hit.wdir);
 
             // Sample RNG
-            let neerays = world.lightrays(&hit.wpos, &mut samplers[i], self.light_samples);
-            let specdiruv = samplers[i].next2();
-            let aodir = warp::recenter(
-                warp::sample_cosine_hemisphere(samplers[i].next2()),
-                hit.norm,
-            );
+            let mut spl = spls[i].lock().unwrap();
+            let neerays = world.lightrays(&hit.wpos, &mut spl, self.light_samples);
+            let specdiruv = spl.next2();
+            let aodir = warp::recenter(warp::sample_cosine_hemisphere(spl.next2()), hit.norm);
+            core::mem::drop(spl);
 
             // Global Computations
             let flecdir = hit.wdir.reflected(hit.norm);
@@ -247,12 +234,10 @@ impl Integrator for Cook {
             // TODO specular rays should ignore consumed NEE emission
 
             let mut child = |nwgh: Vec3, dir: Vec3| {
-                children.push((
-                    idx,
+                children[i].push((
                     wgh * nwgh,
                     hit.wpos + wider::copysign(hit.wnorm, dir) * RECAST_EPSILON,
                     dir,
-                    samplers[i].clone(),
                 ));
             };
 
@@ -395,8 +380,9 @@ impl Integrator for Cook {
             let emissioncoeff = 1.; // TODO
 
             // Compute Weighted Final Color
-            out[i] = wgh * (ambientcolor * transalbedo + neecolor + emissioncoeff * matr.emission)
+            contribs[i] =
+                wgh * (ambientcolor * transalbedo + neecolor + emissioncoeff * matr.emission)
         }
-        ((idxs, out), children)
+        (contribs, children)
     }
 }

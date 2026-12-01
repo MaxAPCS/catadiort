@@ -11,32 +11,24 @@ pub(super) trait Integrator: Sync + Send {
         &self,
         basis: &crate::engine::screen::ScreenBasis,
         res: (u32, u32, u32),
-        i: wide::u32x4,
-        j: wide::u32x4,
-        ni: wide::u32x4,
-        nj: wide::u32x4,
+        x: wide::u32x4,
+        y: wide::u32x4,
+        n: wide::u32x4,
+        spls: [&mut crate::utils::samplers::AnySampler; 4],
     ) -> crate::engine::ray::Rayx4;
 
     /// Returns:
-    ///  - contribs: (indexes, colors)
-    ///  - children: [(index, weight, pos, dir, sampler)]
+    ///  - contribs: weighted color
+    ///  - children: [(weight, pos, dir)]
     fn integrate(
         &self,
         world: &super::world::World,
-        idxs: [u32; 4],
         wghs: ultraviolet::Vec3x4,
         rays: super::ray::Rayx4,
+        spls: [&std::sync::Mutex<crate::utils::samplers::AnySampler>; 4],
         depth: u16,
     ) -> (
-        ([u32; 4], [ultraviolet::Vec3; 4]),
-        smallvec::SmallVec<
-            [(
-                u32,
-                ultraviolet::Vec3,
-                ultraviolet::Vec3,
-                ultraviolet::Vec3,
-                crate::utils::samplers::AnySampler,
-            ); 8],
-        >,
+        [ultraviolet::Vec3; 4],
+        [smallvec::SmallVec<[(ultraviolet::Vec3, ultraviolet::Vec3, ultraviolet::Vec3); 2]>; 4],
     );
 }

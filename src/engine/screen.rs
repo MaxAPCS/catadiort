@@ -2,16 +2,19 @@ use core::ops::Range;
 use rayon::iter::{
     IntoParallelIterator, IntoParallelRefMutIterator, ParallelBridge, ParallelIterator,
 };
+use std::sync::Mutex;
 use ultraviolet::{Vec3, Vec3x4};
 use wide::f32x4;
 
 use super::{integrators::Integrator, ray, wider, world};
-use crate::utils::samplers::AnySampler;
+use crate::{engine::wider::Chunku32x4, utils::samplers::AnySampler};
 
-type RayBuf = Vec<([u32; 4], Vec3x4, ray::Rayx4)>;
+/// [(idxs, wghs, rays, spls)]
+type RayBuf = Vec<([u32; 4], Vec3x4, ray::Rayx4, [u64; 4])>;
 
 pub(crate) struct Screen {
     frame: Box<[Vec3]>,
+    samplers: Vec<Mutex<AnySampler>>,
 
     raysone: RayBuf,
     raystwo: RayBuf,
@@ -46,17 +49,17 @@ impl ScreenBasis {
     }
 }
 
-#[allow(private_bounds)]
+#[allow(private_bounds)] // integrator shouldn't be callable outside engine
 impl Screen {
     /// Arguments:
     /// - frame: persistent frame
-    /// - focusdst: focal plane distance, scene units
-    /// - lensrad: lens radius, ??? units
+    /// - basis: worldpsace camera basis
     /// - res: (width, height, sqrt(samples))
     /// - hslice: range of heights
-    /// - seed: sampler pcg32 seed
     pub fn create<I: Integrator>(
         integrator: &I,
+        sampler: crate::options::Sampler,
+        seed: u64,
         frame: Box<[Vec3]>,
         basis: &ScreenBasis,
         res: (u32, u32, u32),
@@ -69,25 +72,41 @@ impl Screen {
         let weights = wider::gaussian_weights(res.2 as _);
         #[cfg(not(feature = "gaussian_mix"))]
         let weights = Vec3x4::broadcast(f32x4::splat(((res.2 * res.2) as f32).recip()));
-        Self {
-            frame,
-            raysone: wider::Chunku32x4::from(hslice.flat_map(|j| {
-                (0..res.0).flat_map(move |i| {
-                    (0..res.2).flat_map(move |nj| (0..res.2).map(move |ni| [i, j, ni, nj]))
-                })
-            }))
-            .par_bridge()
-            .map(|[i, j, ni, nj]| {
+
+        let y0 = hslice.start;
+        let spp = (res.2 * res.2) as _;
+        let sppx4 = (res.2 * res.2).into();
+        let onex4 = 1.into();
+        let (raysone, samplers): (Vec<_>, Vec<_>) = Chunku32x4::from(hslice.flat_map(|y| {
+            (0..res.0).flat_map(move |x| (0..res.2 * res.2).map(move |n| [x, y, n]))
+        }))
+        .par_bridge()
+        .map(|[x, y, n]| {
+            let mut spls = {
+                let x = x.as_array_ref();
+                let y = y.as_array_ref();
+                let n = n.as_array_ref();
+                core::array::from_fn(|i| AnySampler::pixel(x[i], y[i], n[i], spp, seed, sampler))
+            };
+            (
                 (
-                    (j * res.0 + i).into(),
+                    (y * res.0 + x).into(),
                     #[cfg(feature = "gaussian_mix")]
                     Vec3x4::broadcast(n.as_array_ref().map(|n| weights[n as usize]).into()),
                     #[cfg(not(feature = "gaussian_mix"))]
                     weights,
-                    integrator.screenray(basis, res, i, j, ni, nj),
-                )
-            })
-            .collect(),
+                    integrator.screenray(basis, res, x, y, n, spls.each_mut()),
+                    (((y - y0) * res.0 + x).mul_widen(sppx4) + n.mul_widen(onex4)).into(),
+                ),
+                spls.map(|spl| Mutex::new(spl)),
+            )
+        })
+        .unzip();
+
+        Self {
+            frame,
+            samplers: samplers.into_flattened(),
+            raysone,
             raystwo: Vec::new(),
         }
     }
@@ -107,6 +126,7 @@ impl Screen {
             Self::_pass(
                 integrator,
                 &mut self.frame,
+                &mut self.samplers,
                 &mut self.raysone,
                 &mut self.raystwo,
                 world,
@@ -119,6 +139,7 @@ impl Screen {
             Self::_pass(
                 integrator,
                 &mut self.frame,
+                &mut self.samplers,
                 &mut self.raystwo,
                 &mut self.raysone,
                 world,
@@ -137,7 +158,8 @@ impl Screen {
 
     fn _pass<I: Integrator>(
         integrator: &I,
-        frame: &mut Box<[Vec3]>,
+        frame: &mut [Vec3],
+        samplers: &mut [Mutex<AnySampler>],
         src: &mut RayBuf,
         dst: &mut RayBuf,
         world: &world::World,
@@ -148,13 +170,28 @@ impl Screen {
 
         // Process Intersections
         src.par_iter_mut()
-            .for_each(|(_, _, rays)| world.intersect(rays, depth));
+            .for_each(|(_, _, rays, _)| world.intersect(rays, depth));
 
         // Run Integrator
         let dst_est = src.len() * 2;
         let outputs = core::mem::take(src)
             .into_par_iter()
-            .map(|(idxs, wghs, rays)| integrator.integrate(&world, idxs, wghs, rays, depth))
+            .map(|(idxs, wghs, rays, spls)| {
+                let (contribs, children) = integrator.integrate(
+                    &world,
+                    wghs,
+                    rays,
+                    spls.map(|i| &samplers[i as usize]),
+                    depth,
+                );
+                let mut idxchilds: smallvec::SmallVec<[_; 2 * 4]> = smallvec::SmallVec::new_const();
+                for i in 0..4 {
+                    for &child in &children[i] {
+                        idxchilds.push((idxs[i], spls[i], child));
+                    }
+                }
+                ((idxs, contribs), idxchilds)
+            })
             .collect_vec_list();
         dst.reserve(dst_est.saturating_sub(dst.len()));
 
@@ -168,23 +205,25 @@ impl Screen {
                 if last_pass {
                     continue;
                 }
-                for (idx, wgh, pos, dir, samp) in children {
-                    if childaccum.push(idx, wgh, pos, dir, samp) {
-                        let (idxs, wghs, poss, dirs, samps) = childaccum.pop();
+                for (idx, spl, (wgh, pos, dir)) in children {
+                    if childaccum.push(idx, wgh, pos, dir, spl) {
+                        let (idxs, wghs, poss, dirs, spls) = childaccum.pop();
                         dst.push((
                             idxs,
                             wghs.into(),
-                            ray::Rayx4::new(poss.into(), dirs.into(), samps.into()),
+                            ray::Rayx4::new(poss.into(), dirs.into()),
+                            spls,
                         ));
                     }
                 }
             }
         }
-        if let Some((idxs, wghs, poss, dirs, samps)) = childaccum.flush() {
+        if let Some((idxs, wghs, poss, dirs, spls)) = childaccum.flush() {
             dst.push((
                 idxs,
                 wghs.into(),
-                ray::Rayx4::new(poss.into(), dirs.into(), samps.into()),
+                ray::Rayx4::new(poss.into(), dirs.into()),
+                spls,
             ));
         }
 
@@ -197,8 +236,8 @@ impl Screen {
     fn _aov(&mut self, world: &world::World) {
         self.raysone
             .par_iter_mut()
-            .for_each(|(_, _, rays)| world.intersect(rays, 0));
-        self.raysone.iter_mut().for_each(|(idxs, _, rays)| {
+            .for_each(|(_, _, rays, _)| world.intersect(rays, 0));
+        self.raysone.iter_mut().for_each(|(idxs, _, rays, _)| {
             let mut out = [Vec3::zero(); 4];
             #[cfg(feature = "aovraydir")]
             {
@@ -242,4 +281,4 @@ impl Screen {
     }
 }
 
-wider::make_accum4!(ChildAccum; wgh: Vec3, pos: Vec3, dir: Vec3, samp: AnySampler);
+wider::make_accum4!(ChildAccum; wgh: Vec3, pos: Vec3, dir: Vec3, spl: u64);

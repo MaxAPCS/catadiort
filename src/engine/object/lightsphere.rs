@@ -2,7 +2,6 @@ use ultraviolet::{Vec2, Vec3, Vec3x4};
 
 use super::{Light, Primitive, primitivesphere::Sphere};
 use crate::engine::{PointLight, ray};
-use crate::utils::samplers::AnySamplerx4;
 use crate::utils::warp;
 
 pub struct SphereLight(Sphere, PointLight);
@@ -30,11 +29,7 @@ impl Light for SphereLight {
             let wsdir =
                 warp::recenter(warp::sample_uniform_cone(uv, one_minus_cos_theta_max), wdir);
 
-            let mut ray = ray::Rayx4::new(
-                Vec3x4::splat(wpos),
-                Vec3x4::splat(wsdir),
-                AnySamplerx4::default(),
-            );
+            let mut ray = ray::Rayx4::new(Vec3x4::splat(wpos), Vec3x4::splat(wsdir));
             self.0.intersect(&mut ray, u16::MAX);
             if ray.hits.is_empty() {
                 return ray::LightRay::empty();

@@ -3,10 +3,7 @@ use ultraviolet::{Mat4, Vec3, Vec3x4};
 use wide::{CmpLe, CmpLt, f32x4};
 
 use super::{Material, wider};
-use crate::{
-    api::{RtMaterial, RtShadeContext},
-    utils::samplers::AnySamplerx4,
-};
+use crate::api::{RtMaterial, RtShadeContext};
 
 pub(super) struct Rayx4 {
     /// Worldspace Ray Origin
@@ -15,19 +12,18 @@ pub(super) struct Rayx4 {
     pub dir: Vec3x4,
     /// Hit Record (usually flattened)
     pub hits: smallvec::SmallVec<[Hitx4; 1]>,
-
-    // cookism
-    pub sampler: AnySamplerx4,
+    /// Maximum Depth, post-cutout
+    pub max_t: f32x4,
 }
 
 impl Rayx4 {
     #[inline]
-    pub const fn new(pos: Vec3x4, dir: Vec3x4, sampler: AnySamplerx4) -> Self {
+    pub const fn new(pos: Vec3x4, dir: Vec3x4) -> Self {
         Self {
             pos,
             dir,
             hits: smallvec::SmallVec::new_const(),
-            sampler,
+            max_t: wider::f32x4_NAN,
         }
     }
 
@@ -37,7 +33,7 @@ impl Rayx4 {
             pos: wider::transform_pointx4(trans, &self.pos),
             dir: wider::transform_vecx4(trans, self.dir),
             hits: smallvec::SmallVec::new_const(),
-            sampler: self.sampler.clone(),
+            max_t: self.max_t,
         }
     }
 
@@ -46,11 +42,7 @@ impl Rayx4 {
     ///
     /// If hits are pre-cutout, this doesn't help
     pub fn mask(&self, t: f32x4) -> f32x4 {
-        if self.hits.len() == 1 {
-            let max_t = self.hits.last().unwrap().t;
-            return max_t.is_nan() | t.cmp_lt(max_t);
-        }
-        !t.is_nan()
+        !t.is_nan() & (self.max_t.is_nan() | t.cmp_lt(self.max_t))
     }
 
     #[inline]
@@ -58,6 +50,7 @@ impl Rayx4 {
     ///
     /// If hits are pre-cutout, use the slow path: `.hits.push()`
     pub fn hit(&mut self, hit: Hitx4) {
+        self.max_t = self.max_t.min(hit.t);
         match self.hits.last_mut() {
             Some(lhit) => lhit.apply(hit),
             None => self.hits.push(hit),
