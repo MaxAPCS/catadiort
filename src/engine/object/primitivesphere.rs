@@ -62,8 +62,16 @@ impl Primitive for Sphere {
                 let opos1 = ropos + rodir * t1;
                 let wpos1 = ray.pos + ray.dir * t1;
                 let wnorm1 = self.owtrans_dual.transform_vec3(opos1).normalized();
-                let uv1 = Self::uv(opos1);
-                if self.cutout(wpos1, ray.dir, wnorm1, t1, opos1, uv1, depth) {
+                if self.cutout(
+                    wpos1,
+                    ray.dir,
+                    wnorm1,
+                    t1,
+                    opos1,
+                    Self::tang(opos1),
+                    Self::uv(opos1),
+                    depth,
+                ) {
                     ray.hit(&self.material);
                     return;
                 }
@@ -83,8 +91,16 @@ impl Primitive for Sphere {
                 let opos2 = ropos + rodir * t2;
                 let wpos2 = ray.pos + ray.dir * t2;
                 let wnorm2 = self.owtrans_dual.transform_vec3(opos2).normalized();
-                let uv2 = Self::uv(opos2);
-                if self.cutout(wpos2, ray.dir, wnorm2, t2, opos2, uv2, depth) {
+                if self.cutout(
+                    wpos2,
+                    ray.dir,
+                    wnorm2,
+                    t2,
+                    opos2,
+                    Self::tang(opos2),
+                    Self::uv(opos2),
+                    depth,
+                ) {
                     ray.hit(&self.material);
                 }
             }
@@ -110,8 +126,10 @@ impl Primitive for Sphere {
         let t1 = wider::cast_f32((-b - discrim.sqrt()) / a);
         let opos1 = ropos + rodir * t1;
         let wpos1 = rays.pos + rays.dir * t1;
+        let tang1 = Self::tangx4(opos1);
         let uv1 = Self::uvx4(opos1);
-        let m1 = t1.cmp_ge(f32x4::ZERO) & self.cutoutx4(wpos1, rays.dir, t1, opos1, uv1, depth);
+        let m1 =
+            t1.cmp_ge(f32x4::ZERO) & self.cutoutx4(wpos1, rays.dir, t1, opos1, tang1, uv1, depth);
 
         if m1.all() {
             if rays.mask(t1).none() {
@@ -125,6 +143,7 @@ impl Primitive for Sphere {
                 wnorm,
                 t: t1,
                 norm: wnorm,
+                tang: tang1,
                 uv: uv1,
                 color: Vec3x4::broadcast(wider::f32x4_NAN),
                 material: core::array::from_fn(|_| Some(self.material.clone())),
@@ -134,10 +153,19 @@ impl Primitive for Sphere {
 
         let t2 = wider::cast_f32((-b + discrim.sqrt()) / a);
         let opos2 = ropos + rodir * t2;
+        let tang2 = Self::tangx4(opos2);
         let uv2 = Self::uvx4(opos2);
         let m2 = wider::cast_f32(discrim.cmp_ne(f64x4::ZERO))
             & t2.cmp_ge(f32x4::ZERO)
-            & self.cutoutx4(rays.pos + rays.dir * t2, rays.dir, t2, opos2, uv2, depth);
+            & self.cutoutx4(
+                rays.pos + rays.dir * t2,
+                rays.dir,
+                t2,
+                opos2,
+                tang2,
+                uv2,
+                depth,
+            );
 
         let t = m1.blend(t1, m2.blend(t2, wider::f32x4_NAN));
         if rays.mask(t).none() {
@@ -152,6 +180,10 @@ impl Primitive for Sphere {
             wnorm,
             t,
             norm: wnorm,
+            tang: (
+                Vec3x4::blend(m1, tang1.0, tang2.0),
+                Vec3x4::blend(m1, tang1.1, tang2.1),
+            ),
             uv: (
                 f32x4::blend(m1, uv1.0, uv2.0),
                 f32x4::blend(m1, uv1.1, uv2.1),
@@ -171,6 +203,7 @@ impl Sphere {
         wnorm: Vec3,
         t: f32,
         opos: Vec3,
+        tang: (Vec3, Vec3),
         uv: (f32, f32),
         depth: u16,
     ) -> bool {
@@ -185,6 +218,7 @@ impl Sphere {
             t,
             opos,
             wnorm,
+            tang,
             uv,
             depth,
             self.material.prop,
@@ -199,6 +233,7 @@ impl Sphere {
         wdir: Vec3x4,
         t: f32x4,
         opos: Vec3x4,
+        tang: (Vec3x4, Vec3x4),
         uv: (f32x4, f32x4),
         depth: u16,
     ) -> f32x4 {
@@ -213,6 +248,7 @@ impl Sphere {
             .into();
         let opos: [Vec3; 4] = opos.into();
         let t = t.as_array_ref();
+        let (ut, vt): ([_; 4], [_; 4]) = (tang.0.into(), tang.1.into());
         let (u, v) = (uv.0.as_array_ref(), uv.1.as_array_ref());
 
         let mut out = [u32::MAX; 4];
@@ -228,6 +264,7 @@ impl Sphere {
                 t[i],
                 opos[i],
                 wnorm[i],
+                (ut[i], vt[i]),
                 (u[i], v[i]),
                 depth,
                 self.material.prop,
@@ -260,6 +297,40 @@ impl Sphere {
         u = u - u.floor();
         let v = f32x4::acos(opos.y.fast_min(f32x4::ONE).fast_max(-f32x4::ONE)) / f32x4::PI;
         (u, v)
+    }
+
+    #[inline]
+    pub fn tang(opos: Vec3) -> (Vec3, Vec3) {
+        let du = Vec3::new(
+            2.0 * core::f32::consts::PI * opos.z,
+            0.0,
+            -2.0 * core::f32::consts::PI * opos.x,
+        );
+        let s = (opos.x * opos.x + opos.z * opos.z).sqrt();
+        let dv = if s < f32::EPSILON {
+            Vec3::zero()
+        } else {
+            core::f32::consts::PI * Vec3::new(opos.y * opos.x / s, -s, opos.y * opos.z / s)
+        };
+
+        (du, dv)
+    }
+
+    #[inline]
+    pub fn tangx4(opos: Vec3x4) -> (Vec3x4, Vec3x4) {
+        let du = Vec3x4::new(
+            2.0 * core::f32::consts::PI * opos.z,
+            f32x4::ZERO,
+            -2.0 * core::f32::consts::PI * opos.x,
+        );
+        let s = (opos.x * opos.x + opos.z * opos.z).sqrt();
+        let dv = Vec3x4::blend(
+            s.cmp_lt(f32::EPSILON),
+            Vec3x4::zero(),
+            f32x4::PI * Vec3x4::new(opos.y * opos.x / s, -s, opos.y * opos.z / s),
+        );
+
+        (du, dv)
     }
 
     #[inline]

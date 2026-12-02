@@ -13,7 +13,7 @@ pub(super) struct Rayx4 {
     /// Hit Record (usually flattened)
     pub hits: smallvec::SmallVec<[Hitx4; 1]>,
     /// Maximum Depth, post-cutout
-    pub max_t: f32x4,
+    max_t: f32x4,
 }
 
 impl Rayx4 {
@@ -58,15 +58,17 @@ impl Rayx4 {
     }
 
     #[inline]
-    /// Collapse and pop hit from front
+    /// Pop hit from front
     pub fn get(mut self) -> Option<Hitx4> {
-        let Some(mut hit) = self.hits.pop() else {
-            return None;
-        };
-        for nhit in self.hits {
-            hit.apply(nhit);
-        }
-        Some(hit)
+        debug_assert!(self.hits.len() <= 1);
+        self.hits.pop()
+        // let Some(mut hit) = self.hits.pop() else {
+        //     return None;
+        // };
+        // for nhit in self.hits {
+        //     hit.apply(nhit);
+        // }
+        // Some(hit)
     }
 }
 
@@ -137,7 +139,6 @@ impl LightRay {
     /// Apply hit to irradiance (fast-path)
     ///
     /// If hits are pre-cutout, use the slow path: `.hits.push()`
-    #[allow(unused_variables)]
     pub fn hit(&mut self, material: &Material) {
         #[cfg(feature = "shadow_tint")]
         {
@@ -145,26 +146,29 @@ impl LightRay {
         }
         #[cfg(not(feature = "shadow_tint"))]
         {
+            let _ = material;
             self.irradiance = Vec3::zero();
         }
     }
 
     #[inline]
-    /// Collapse and pop irradiance
-    pub fn get(mut self) -> Vec3 {
-        #[cfg(feature = "shadow_tint")]
-        for hit in self.hits.iter() {
-            let matr = material!(hit.material).prop;
-            self.irradiance *= matr.albedo * matr.transmission;
-            if self.occluded() {
-                break;
-            }
-        }
-        #[cfg(not(feature = "shadow_tint"))]
-        if !self.hits.is_empty() {
-            self.irradiance = Vec3::zero();
-        }
+    /// Get irradiance
+    pub fn get(self) -> Vec3 {
+        debug_assert!(self.hits.is_empty());
         self.irradiance
+        // #[cfg(feature = "shadow_tint")]
+        // for hit in self.hits.iter() {
+        //     let matr = material!(hit.material).prop;
+        //     self.irradiance *= matr.albedo * matr.transmission;
+        //     if self.occluded() {
+        //         break;
+        //     }
+        // }
+        // #[cfg(not(feature = "shadow_tint"))]
+        // if !self.hits.is_empty() {
+        //     self.irradiance = Vec3::zero();
+        // // }
+        // self.irradiance
     }
 }
 
@@ -191,6 +195,8 @@ pub(super) struct Hitx4 {
 
     /// Shading Normal, normalized, flipped
     pub norm: Vec3x4,
+    /// Shading Tangents
+    pub tang: (Vec3x4, Vec3x4),
     /// Shading UV
     pub uv: (f32x4, f32x4),
     /// Shading Color
@@ -239,6 +245,8 @@ pub(super) struct Hit {
 
     /// Shading Normal (opposite wdir), normalized
     pub norm: Vec3,
+    /// Shading Tangents
+    pub tang: (Vec3, Vec3),
     /// Shading UV
     pub uv: (f32, f32),
     /// Shading Color
@@ -255,6 +263,8 @@ impl Into<[Hit; 4]> for Hitx4 {
         let wnorm: [Vec3; 4] = self.wnorm.into();
         let t = self.t.as_array_ref();
         let norm: [Vec3; 4] = self.norm.into();
+        let ut: [_; 4] = self.tang.0.into();
+        let vt: [_; 4] = self.tang.1.into();
         let u = self.uv.0.as_array_ref();
         let v = self.uv.1.as_array_ref();
         let color: [Vec3; 4] = self.color.into();
@@ -268,6 +278,7 @@ impl Into<[Hit; 4]> for Hitx4 {
                 wnorm: wnorm[i],
                 t: t[i],
                 norm: norm[i],
+                tang: (ut[i], vt[i]),
                 uv: (u[i], v[i]),
                 color: color[i],
                 material,
@@ -286,6 +297,8 @@ impl From<[Hit; 4]> for Hitx4 {
         let wnorm = core::array::from_fn(|i| value[i].wnorm);
         let t = core::array::from_fn(|i| value[i].t);
         let norm = core::array::from_fn(|i| value[i].norm);
+        let ut = core::array::from_fn(|i| value[i].tang.0);
+        let vt = core::array::from_fn(|i| value[i].tang.1);
         let u = core::array::from_fn(|i| value[i].uv.0);
         let v = core::array::from_fn(|i| value[i].uv.1);
         let color = core::array::from_fn(|i| value[i].color);
@@ -297,6 +310,7 @@ impl From<[Hit; 4]> for Hitx4 {
             wnorm: wnorm.into(),
             t: t.into(),
             norm: norm.into(),
+            tang: (ut.into(), vt.into()),
             uv: (u.into(), v.into()),
             color: color.into(),
             material: value.map(|val| val.material),
@@ -325,6 +339,7 @@ impl Hit {
             self.t,
             self.opos,
             self.norm,
+            self.tang,
             self.uv,
             depth,
             matr,

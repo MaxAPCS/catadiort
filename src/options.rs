@@ -15,7 +15,7 @@ use std::{
 /// integrators --integrator accepts (this homework's and the earlier
 /// ones'), and which scene tables `gauchoRT all` and the tiers include.
 /// A scene name renders any scene the build has.
-pub const RT_HOMEWORK: Integrator = Integrator::Cook;
+pub const RT_HOMEWORK: Integrator = Integrator::Kajiya;
 
 /// The integrators, the homework each arrives in, and the folder of
 /// renders/ and reference_renders/ its images go to (numbered so the

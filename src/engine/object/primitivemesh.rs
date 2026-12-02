@@ -159,6 +159,8 @@ impl Primitive for Mesh {
             hit.wdir = ray.dir;
             hit.wnorm = wider::transform_vecx4(&self.owtrans_dual, hit.wnorm).normalized();
             hit.norm = wider::transform_vecx4(&self.owtrans_dual, hit.norm).normalized();
+            hit.tang.0 = wider::transform_vecx4(&self.owtrans_dual, hit.tang.0);
+            hit.tang.1 = wider::transform_vecx4(&self.owtrans_dual, hit.tang.1);
             hit.material = core::array::from_fn(|_| Some(self.material.clone()));
             hit.t = f32x4::blend(self.cutoutx4(&hit, depth), hit.t, wider::f32x4_NAN);
             if hit.t.is_nan().all() {
@@ -184,6 +186,7 @@ impl Mesh {
             hit.t,
             hit.opos,
             hit.norm,
+            hit.tang,
             hit.uv,
             depth,
             self.material.prop,
@@ -203,6 +206,7 @@ impl Mesh {
         let wnorm: [Vec3; 4] = hit.wnorm.into();
         let t = hit.t.as_array_ref();
         let norm: [Vec3; 4] = hit.norm.into();
+        let (ut, vt): ([_; 4], [_; 4]) = (hit.tang.0.into(), hit.tang.1.into());
         let (u, v) = (hit.uv.0.as_array_ref(), hit.uv.1.as_array_ref());
 
         let mut out = [u32::MAX; 4];
@@ -218,6 +222,7 @@ impl Mesh {
                 t[i],
                 opos[i],
                 norm[i],
+                (ut[i], vt[i]),
                 (u[i], v[i]),
                 depth,
                 self.material.prop,
@@ -251,12 +256,20 @@ impl Mesh {
                 let o2 = positions[idxs[2] as usize];
                 let e1 = o1 - o0;
                 let e2 = o2 - o0;
+                let onorm = Vec3::cross(&e1, e2).normalized();
+                let idxs = idxs.map(|idx| idx as _);
                 Tri {
                     o: o0,
                     e1,
                     e2,
-                    onorm: Vec3::cross(&e1, e2).normalized(),
-                    idxs: idxs.map(|idx| idx as _),
+                    onorm,
+                    otang: Tri::tangent(
+                        onorm,
+                        e1,
+                        e2,
+                        details.uvs.as_ref().map(|uvs| idxs.map(|idx| uvs[idx])),
+                    ),
+                    idxs,
                     details: details.clone(),
                 }
             })
@@ -304,6 +317,7 @@ pub(crate) struct Tri {
     e1: Vec3,
     e2: Vec3,
     pub onorm: Vec3,
+    pub otang: (Vec3, Vec3),
 
     idxs: [usize; 3],
     details: Arc<TriData>,
@@ -413,6 +427,7 @@ impl Primitive for Tri {
             wnorm: onorm,
             t: f32x4::blend(wider::cast_m32(m), wider::cast_f32(t), wider::f32x4_NAN),
             norm: self.normx4(uv).unwrap_or(onorm),
+            tang: (Vec3x4::splat(self.otang.0), Vec3x4::splat(self.otang.1)),
             uv: self.uvx4(uv),
             color: self
                 .colorx4(uv)
@@ -432,6 +447,7 @@ impl Tri {
             wnorm: self.onorm,
             t,
             norm: self.norm(bc).unwrap_or(self.onorm),
+            tang: self.otang,
             uv: self.uv(bc),
             color: self.color(bc).unwrap_or(Vec3::broadcast(f32::NAN)),
             material: None,
@@ -520,20 +536,17 @@ impl Tri {
     /// (a triangle that is a line in the texture), they are two unit vectors
     /// perpendicular to the triangle's normal, so that a shader always gets a
     /// frame. Returns (dPdu, dPdv).
-    fn tangent(&self, st: Option<[[f32; 2]; 3]>) -> (Vec3, Vec3) {
-        if let Some([st0, st1, st2]) = st {
+    fn tangent(onorm: Vec3, e1: Vec3, e2: Vec3, uvs: Option<[[f32; 2]; 3]>) -> (Vec3, Vec3) {
+        if let Some([st0, st1, st2]) = uvs {
             let (du1, dv1) = (st1[0] - st0[0], st1[1] - st0[1]);
             let (du2, dv2) = (st2[0] - st0[0], st2[1] - st0[1]);
             let det = du1 * dv2 - dv1 * du2;
             if det.abs() > 1e-12 {
-                return (
-                    (self.e1 * dv2 - self.e2 * dv1) / det,
-                    (self.e2 * du1 - self.e1 * du2) / det,
-                );
+                return ((e1 * dv2 - e2 * dv1) / det, (e2 * du1 - e1 * du2) / det);
             }
         }
         /* no st to go by: the frame about the triangle's normal */
-        let n = self.onorm;
+        let n = onorm;
         let a = if n.x.abs() < 0.9 {
             Vec3::new(1.0, 0.0, 0.0)
         } else {

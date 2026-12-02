@@ -18,9 +18,10 @@
 //! reflected directional albedo, tabulated over roughness, index ratio and
 //! direction in rough_dielectric_albedo.bin, which this file embeds.
 
-use super::bsdf::{BsdfSample, MIRROR_ALPHA, ggx_d, ggx_lambda, sample_ggx_visible_normal};
+use super::bsdf::{MIRROR_ALPHA, ggx_d, ggx_lambda, sample_ggx_visible_normal};
 use super::warp::sample_cosine_hemisphere;
 use crate::api::RtMaterial;
+use crate::utils::bsdf::BsdfSample;
 use ultraviolet::{Vec2, Vec3};
 
 const PI: f32 = 3.14159265358979323846;
@@ -240,10 +241,10 @@ impl RoughDielectricCoat {
 
 #[derive(Clone, Copy, Debug)]
 pub struct RoughDielectric {
-    t: Vec3,
-    b: Vec3,
-    n: Vec3,
-    ng: Vec3,
+    // t: Vec3,
+    // b: Vec3,
+    // n: Vec3,
+    // ng: Vec3,
     pigment: Vec3, /* albedo (1 - metallic) (1 - kt): the diffuse before the coat's factor */
     has_pigment: bool,
     coat: RoughDielectricCoat, /* the interface's reflected directional albedo, the pigment's coat */
@@ -280,10 +281,10 @@ impl RoughDielectric {
     /// the pigment under the interface the rest.
     pub fn new(
         m: &RtMaterial,
-        t: Vec3,
-        b: Vec3,
-        n: Vec3,
-        ng: Vec3,
+        // t: Vec3,
+        // b: Vec3,
+        // n: Vec3,
+        // ng: Vec3,
         entering: bool,
     ) -> RoughDielectric {
         let kt = clamp01(m.transmission);
@@ -294,10 +295,10 @@ impl RoughDielectric {
         let has_pigment = max_component(pigment) > 0.0;
         let roughness = clamp01(m.roughness);
         RoughDielectric {
-            t,
-            b,
-            n,
-            ng,
+            // t,
+            // b,
+            // n,
+            // ng,
             pigment,
             has_pigment,
             coat: if has_pigment {
@@ -314,50 +315,50 @@ impl RoughDielectric {
         }
     }
 
-    fn to_local(&self, v: Vec3) -> Vec3 {
-        Vec3::new(v.dot(self.t), v.dot(self.b), v.dot(self.n))
-    }
+    // fn to_local(&self, v: Vec3) -> Vec3 {
+    //     Vec3::new(v.dot(self.t), v.dot(self.b), v.dot(self.n))
+    // }
 
-    fn to_world(&self, v: Vec3) -> Vec3 {
-        self.t * v.x + self.b * v.y + self.n * v.z
-    }
+    // fn to_world(&self, v: Vec3) -> Vec3 {
+    //     self.t * v.x + self.b * v.y + self.n * v.z
+    // }
 
     /* The three functions ------------------------------------------------- */
 
-    /// As Bsdf's three, directions in world space pointing away from the
-    /// surface: f without the cosine.
-    pub fn eval(&self, wo: Vec3, wi: Vec3) -> Vec3 {
-        let (lo, li) = (self.to_local(wo), self.to_local(wi));
-        if !(lo.z > 0.0) || !(self.ng.dot(wo) > 0.0) {
-            return Vec3::new(0.0, 0.0, 0.0);
-        }
-        /* A rough interface reflects (wi above N and Ng) or transmits (wi
-         * below both); a direction across one normal only gives nothing. */
-        if if li.z > 0.0 {
-            !(self.ng.dot(wi) > 0.0)
-        } else {
-            !(li.z < 0.0 && self.ng.dot(wi) < 0.0)
-        } {
-            return Vec3::new(0.0, 0.0, 0.0);
-        }
-        self.eval_local(lo, li)
-    }
+    // /// As Bsdf's three, directions in world space pointing away from the
+    // /// surface: f without the cosine.
+    // pub fn eval(&self, wo: Vec3, wi: Vec3) -> Vec3 {
+    //     let (lo, li) = (self.to_local(wo), self.to_local(wi));
+    //     if !(lo.z > 0.0) || !(self.ng.dot(wo) > 0.0) {
+    //         return Vec3::new(0.0, 0.0, 0.0);
+    //     }
+    //     /* A rough interface reflects (wi above N and Ng) or transmits (wi
+    //      * below both); a direction across one normal only gives nothing. */
+    //     if if li.z > 0.0 {
+    //         !(self.ng.dot(wi) > 0.0)
+    //     } else {
+    //         !(li.z < 0.0 && self.ng.dot(wi) < 0.0)
+    //     } {
+    //         return Vec3::new(0.0, 0.0, 0.0);
+    //     }
+    //     self.eval_local(lo, li)
+    // }
 
-    /// The density sample() draws wi with.
-    pub fn pdf(&self, wo: Vec3, wi: Vec3) -> f32 {
-        let (lo, li) = (self.to_local(wo), self.to_local(wi));
-        if !(lo.z > 0.0) || !(self.ng.dot(wo) > 0.0) {
-            return 0.0;
-        }
-        if if li.z > 0.0 {
-            !(self.ng.dot(wi) > 0.0)
-        } else {
-            !(li.z < 0.0 && self.ng.dot(wi) < 0.0)
-        } {
-            return 0.0;
-        }
-        self.pdf_local(lo, li)
-    }
+    // /// The density sample() draws wi with.
+    // pub fn pdf(&self, wo: Vec3, wi: Vec3) -> f32 {
+    //     let (lo, li) = (self.to_local(wo), self.to_local(wi));
+    //     if !(lo.z > 0.0) || !(self.ng.dot(wo) > 0.0) {
+    //         return 0.0;
+    //     }
+    //     if if li.z > 0.0 {
+    //         !(self.ng.dot(wi) > 0.0)
+    //     } else {
+    //         !(li.z < 0.0 && self.ng.dot(wi) < 0.0)
+    //     } {
+    //         return 0.0;
+    //     }
+    //     self.pdf_local(lo, li)
+    // }
 
     /// One direction from the rough interface or the pigment (never a
     /// delta): the pigment with its own directional budget
@@ -368,30 +369,32 @@ impl RoughDielectric {
     /// transmission the macro normal forbids past its critical angle is
     /// still reached through a tilted facet. u1 is reused within the
     /// interface. None when no direction comes out.
-    pub fn sample(&self, wo: Vec3, u1: f32, u2: Vec2) -> Option<BsdfSample> {
-        let lo = self.to_local(wo);
-        if !(lo.z > 0.0) || !(self.ng.dot(wo) > 0.0) {
-            return None;
-        }
+    pub fn sample(&self, lo: Vec3, u1: f32, u2: Vec2) -> BsdfSample {
+        // Option<BsdfSample>
+        // let lo = self.to_local(wo);
+        // if !(lo.z > 0.0) || !(self.ng.dot(wo) > 0.0) {
+        //     return None;
+        // }
         let p_interface = self.interface_probability(lo.z);
         let li;
         if u1 < p_interface {
             let wm = sample_ggx_visible_normal(lo, self.alpha, u2);
             let cos_o = lo.dot(wm);
             if !(cos_o > 0.0) {
-                return None;
+                return BsdfSample::empty();
             }
             let f = interface_fresnel(cos_o, self.eta_i, self.eta_t);
             if u1 / p_interface < f {
                 li = wm * (2.0 * cos_o) - lo;
-                if !(li.z > 0.0) {
-                    return None;
-                }
+                // if !(li.z > 0.0) {
+                //     return None;
+                // }
             } else {
                 let eta = self.eta_i as f64 / self.eta_t as f64;
                 let sin2_t = eta * eta * (1.0 - cos_o as f64 * cos_o as f64).max(0.0);
                 if sin2_t >= 1.0 {
-                    return None; /* unreachable: F is 1 there */
+                    return BsdfSample::empty();
+                    // return None; /* unreachable: F is 1 there */
                 }
                 let q = eta * cos_o as f64 - (1.0 - sin2_t).sqrt();
                 li = Vec3::new(
@@ -399,39 +402,48 @@ impl RoughDielectric {
                     (-eta * lo.y as f64 + q * wm.y as f64) as f32,
                     (-eta * lo.z as f64 + q * wm.z as f64) as f32,
                 );
-                if !(li.z < 0.0) {
-                    return None;
-                }
+                // if !(li.z < 0.0) {
+                //     return None;
+                // }
             }
         } else {
             if !self.has_pigment {
-                return None;
+                return BsdfSample::empty();
             }
             li = sample_cosine_hemisphere(u2);
-            if !(li.z > 0.0) {
-                return None;
-            }
+            // if !(li.z > 0.0) {
+            //     return None;
+            // }
         }
-        let wi = self.to_world(li);
-        if if li.z > 0.0 {
-            !(self.ng.dot(wi) > 0.0)
-        } else {
-            !(self.ng.dot(wi) < 0.0)
-        } {
-            return None;
+        if !(li.z > 0.) {
+            return BsdfSample::empty();
         }
-        let pdf = self.pdf_local(lo, li);
-        let f = self.eval_local(lo, li);
-        if pdf > 0.0 {
-            Some(BsdfSample {
-                wi,
-                f,
-                pdf,
-                delta: false,
-            })
-        } else {
-            None
+        BsdfSample {
+            wi: li,
+            f: self.eval_local(lo, li),
+            pdf: self.pdf_local(lo, li),
+            delta: false,
         }
+        // let wi = self.to_world(li);
+        // if if li.z > 0.0 {
+        //     !(self.ng.dot(wi) > 0.0)
+        // } else {
+        //     !(self.ng.dot(wi) < 0.0)
+        // } {
+        //     return None;
+        // }
+        // let pdf = self.pdf_local(lo, li);
+        // let f = self.eval_local(lo, li);
+        // if pdf > 0.0 {
+        //     Some(BsdfSample {
+        //         wi,
+        //         f,
+        //         pdf,
+        //         delta: false,
+        //     })
+        // } else {
+        //     None
+        // }
     }
 
     /* In the local frame -------------------------------------------------- */
@@ -504,7 +516,7 @@ impl RoughDielectric {
     /// which carries the (eta_i / eta_t)^2 of the smooth refraction in its
     /// eta_i^2 (the smooth limit is (1 - F) (eta_i / eta_t)^2), tinted by
     /// the body color and the transmission's share.
-    fn eval_local(&self, lo: Vec3, li: Vec3) -> Vec3 {
+    pub fn eval_local(&self, lo: Vec3, li: Vec3) -> Vec3 {
         let mut f = Vec3::new(0.0, 0.0, 0.0);
         if li.z > 0.0 && self.has_pigment {
             f = self.pigment * (self.coat.factor(lo.z, li.z) / PI);
@@ -539,7 +551,7 @@ impl RoughDielectric {
     /// Jacobian 1 / (4 wo . wm) above, times 1 - F and the refraction's
     /// Jacobian eta_t^2 |wi . wm| / (eta_i (wo . wm) + eta_t (wi . wm))^2
     /// below.
-    fn pdf_local(&self, lo: Vec3, li: Vec3) -> f32 {
+    pub fn pdf_local(&self, lo: Vec3, li: Vec3) -> f32 {
         let p_interface = self.interface_probability(lo.z);
         let mut p = 0.0;
         if li.z > 0.0 && self.has_pigment {

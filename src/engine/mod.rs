@@ -49,7 +49,7 @@ impl RtMaterial {
     }
 
     #[inline]
-    const fn specs(&self) -> bool {
+    pub const fn specs(&self) -> bool {
         self.specular.x > 0. || self.specular.y > 0. || self.specular.z > 0.
     }
 }
@@ -63,6 +63,7 @@ impl RtShadeContext {
         t: f32,
         opos: Vec3,
         norm: Vec3,
+        tang: (Vec3, Vec3),
         uv: (f32, f32),
         depth: u16,
         material: RtMaterial,
@@ -72,8 +73,8 @@ impl RtShadeContext {
             Po: opos,
             Ng: wnorm,
             N: norm,
-            dPdu: Vec3::broadcast(0.),
-            dPdv: Vec3::broadcast(0.),
+            dPdu: tang.0,
+            dPdv: tang.1,
             u: uv.0,
             v: uv.1,
             I: wdir,

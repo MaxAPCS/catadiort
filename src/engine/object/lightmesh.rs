@@ -108,6 +108,8 @@ impl Light for MeshLight {
         hit.wnorm = wnorm;
         hit.t = wdst;
         hit.norm = self.owtrans_dual.transform_vec3(hit.norm).normalized();
+        hit.tang.0 = self.owtrans_dual.transform_vec3(hit.tang.0);
+        hit.tang.1 = self.owtrans_dual.transform_vec3(hit.tang.1);
         hit.material = Some(self.material.clone());
         if !self.cutout(&hit, u16::MAX) {
             return ray::LightRay::empty();
@@ -211,6 +213,7 @@ impl MeshLight {
             hit.t,
             hit.opos,
             hit.norm,
+            hit.tang,
             hit.uv,
             depth,
             self.material.prop,

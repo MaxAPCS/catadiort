@@ -42,10 +42,9 @@ impl Light for SphereLight {
             let density_inv = warp::uniform_cone_pdf(one_minus_cos_theta_max).recip();
             ray::LightRay::new(wpos, wsdir, hit.t, matr.emission * density_inv)
         } else {
-            let rho = wrad * uv.x.sqrt();
-            let (sphi, cphi) = (2. * core::f32::consts::PI * uv.y).sin_cos();
+            let s = wrad * warp::sample_disk(uv);
             let (t, b, _) = warp::orthonormal_basis(-wdir);
-            let wsend = wcen + t * (rho * cphi) + b * (rho * sphi);
+            let wsend = wcen + t * s.x + b * s.y;
 
             let wsdir = wsend - wpos;
             let wsdstsq = wsdir.mag_sq();

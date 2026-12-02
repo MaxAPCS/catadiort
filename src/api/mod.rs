@@ -57,6 +57,19 @@ impl RtMaterial {
             emission: Vec3::broadcast(0.),
         }
     }
+
+    #[inline]
+    pub fn clamped(&self) -> Self {
+        Self {
+            albedo: self.albedo,
+            specular: self.specular.clamped(Vec3::zero(), Vec3::one()),
+            roughness: self.roughness.clamp(0., 1.),
+            metallic: self.metallic.clamp(0., 1.),
+            transmission: self.transmission.clamp(0., 1.),
+            ior: self.ior,
+            emission: self.emission,
+        }
+    }
 }
 
 impl Default for RtMaterial {

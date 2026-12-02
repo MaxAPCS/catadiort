@@ -65,6 +65,12 @@ pub const fn concentric_disk_pdf() -> f32 {
     core::f32::consts::FRAC_1_PI
 }
 
+pub fn sample_disk(uv: Vec2) -> Vec2 {
+    let rho = uv.x.sqrt();
+    let (sphi, cphi) = (2. * core::f32::consts::PI * uv.y).sin_cos();
+    Vec2::new(rho * cphi, rho * sphi)
+}
+
 /// A direction in the hemisphere about +z with density cos(theta) / pi,
 /// by Malley's method.
 pub fn sample_cosine_hemisphere(uv: Vec2) -> Vec3 {
