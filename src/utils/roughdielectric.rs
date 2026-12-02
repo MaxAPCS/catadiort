@@ -386,9 +386,9 @@ impl RoughDielectric {
             let f = interface_fresnel(cos_o, self.eta_i, self.eta_t);
             if u1 / p_interface < f {
                 li = wm * (2.0 * cos_o) - lo;
-                // if !(li.z > 0.0) {
-                //     return None;
-                // }
+                if !(li.z > 0.) {
+                    return BsdfSample::empty();
+                }
             } else {
                 let eta = self.eta_i as f64 / self.eta_t as f64;
                 let sin2_t = eta * eta * (1.0 - cos_o as f64 * cos_o as f64).max(0.0);
@@ -402,21 +402,18 @@ impl RoughDielectric {
                     (-eta * lo.y as f64 + q * wm.y as f64) as f32,
                     (-eta * lo.z as f64 + q * wm.z as f64) as f32,
                 );
-                // if !(li.z < 0.0) {
-                //     return None;
-                // }
+                if !(li.z < 0.) {
+                    return BsdfSample::empty();
+                }
             }
         } else {
             if !self.has_pigment {
                 return BsdfSample::empty();
             }
             li = sample_cosine_hemisphere(u2);
-            // if !(li.z > 0.0) {
-            //     return None;
-            // }
-        }
-        if !(li.z > 0.) {
-            return BsdfSample::empty();
+            if !(li.z > 0.) {
+                return BsdfSample::empty();
+            }
         }
         BsdfSample {
             wi: li,

@@ -60,11 +60,7 @@ impl BsdfSample {
 /* GGX ----------------------------------------------------------------------- */
 
 /// GGX, isotropic, in a local frame with z along the normal (called by
-/// --warptest ggx, --bsdftest and roughdielectric.rs). TODO: D(wm), the
-/// distribution of microfacet normals, 0 below the surface. Take
-/// sin^2(theta) as x^2 + y^2 rather than 1 - cos^2(theta), here and in
-/// ggx_lambda: near the pole, where a smooth lobe lives, 1 - cos^2 cancels
-/// to a few significant bits in float.
+/// --warptest ggx, --bsdftest and roughdielectric.rs).
 pub fn ggx_d(wm: Vec3, alpha: f32) -> f32 {
     if wm.z <= 0. {
         return 0.;
@@ -149,6 +145,7 @@ mod variant {
 
     #[allow(private_interfaces)]
     pub(super) enum Variant {
+        UncoatConductive(UncoatConductive),
         Conductive(Conductive),
         SmoothConductive(SmoothConductive),
         Dielectric(Dielectric),
@@ -160,6 +157,9 @@ mod variant {
         where
             Self: Sized,
         {
+            if let Some(v) = UncoatConductive::new(matr, entering) {
+                return Some(Self::UncoatConductive(v));
+            }
             if let Some(v) = SmoothConductive::new(matr, entering) {
                 return Some(Self::SmoothConductive(v));
             }
@@ -177,6 +177,7 @@ mod variant {
 
         fn alldelta(&self) -> bool {
             match self {
+                Self::UncoatConductive(v) => v.alldelta(),
                 Self::Conductive(v) => v.alldelta(),
                 Self::SmoothConductive(v) => v.alldelta(),
                 Self::Dielectric(v) => v.alldelta(),
@@ -186,6 +187,7 @@ mod variant {
 
         fn delta_masses(&self, 出: Vec3) -> (Vec3, Vec3) {
             match self {
+                Self::UncoatConductive(v) => v.delta_masses(出),
                 Self::Conductive(v) => v.delta_masses(出),
                 Self::SmoothConductive(v) => v.delta_masses(出),
                 Self::Dielectric(v) => v.delta_masses(出),
@@ -195,6 +197,7 @@ mod variant {
 
         fn color(&self, 进: Vec3, 出: Vec3) -> Vec3 {
             match self {
+                Self::UncoatConductive(v) => v.color(进, 出),
                 Self::Conductive(v) => v.color(进, 出),
                 Self::SmoothConductive(v) => v.color(进, 出),
                 Self::Dielectric(v) => v.color(进, 出),
@@ -204,6 +207,7 @@ mod variant {
 
         fn density(&self, 进: Vec3, 出: Vec3) -> f32 {
             match self {
+                Self::UncoatConductive(v) => v.density(进, 出),
                 Self::Conductive(v) => v.density(进, 出),
                 Self::SmoothConductive(v) => v.density(进, 出),
                 Self::Dielectric(v) => v.density(进, 出),
@@ -213,6 +217,7 @@ mod variant {
 
         fn sample(&self, 出: Vec3, x: f32, uv: Vec2) -> bsdf::BsdfSample {
             match self {
+                Self::UncoatConductive(v) => v.sample(出, x, uv),
                 Self::Conductive(v) => v.sample(出, x, uv),
                 Self::SmoothConductive(v) => v.sample(出, x, uv),
                 Self::Dielectric(v) => v.sample(出, x, uv),
@@ -220,38 +225,97 @@ mod variant {
             }
         }
     }
+    impl Variant {
+        #[inline]
+        pub fn can_all_refract(&self) -> bool {
+            matches!(self, Self::Dielectric(_))
+        }
+    }
 
-    // struct Uncoated {
-    //     // roughness: any,
-    //     // transmission: 0,
-    //     albedo: Vec3,
-    //     metallic: f32,
-    //     // specular: 0,
-    // } TODO is this even needed?
+    /// Opaque, Nonspecular
+    struct UncoatConductive {
+        // roughness: any,
+        // transmission: 0,
+        pigment: Vec3,
+        // specular: 0,
+    }
+    impl BSDFVariant for UncoatConductive {
+        fn new(matr: &RtMaterial, _: bool) -> Option<Self>
+        where
+            Self: Sized,
+        {
+            if !(matr.transmission == 0. && !matr.specs()) {
+                return None;
+            }
+            Some(Self {
+                pigment: matr.albedo * (1. - matr.metallic),
+            })
+        }
+        fn alldelta(&self) -> bool {
+            self.pigment == Vec3::zero()
+        }
+        fn delta_masses(&self, _出: Vec3) -> (Vec3, Vec3) {
+            (Vec3::zero(), Vec3::zero())
+        }
+
+        fn color(&self, _进: Vec3, _出: Vec3) -> Vec3 {
+            self.pigment * core::f32::consts::FRAC_1_PI
+        }
+        fn density(&self, 进: Vec3, _出: Vec3) -> f32 {
+            if self.pigment == Vec3::zero() {
+                0.
+            } else {
+                core::f32::consts::FRAC_1_PI * 进.z
+            }
+        }
+
+        fn sample(&self, 出: Vec3, _x: f32, uv: Vec2) -> bsdf::BsdfSample {
+            if self.pigment == Vec3::zero() {
+                bsdf::BsdfSample::empty()
+            } else {
+                let 进 = warp::sample_cosine_hemisphere(uv);
+                bsdf::BsdfSample {
+                    wi: 进,
+                    f: self.color(进, 出),
+                    pdf: self.density(进, 出),
+                    delta: false,
+                }
+            }
+        }
+    }
 
     /// Opaque, Specular, Rough - "#3 Opaque Material"
     struct Conductive {
         roughness: f32,
         // transmission: 0,
-        /// Pigment Color
-        albedo: Vec3,
-        metallic: f32,
-        /// Coat Color (head-on)
+        pigment: Vec3,
         specular: Vec3,
+
+        denominv: Vec3,
     }
     impl BSDFVariant for Conductive {
         fn new(matr: &RtMaterial, _: bool) -> Option<Self>
         where
             Self: Sized,
         {
-            if !(matr.transmission == 0. && matr.roughness * matr.roughness >= MIRROR_ALPHA) {
+            if !(matr.transmission == 0.
+                && matr.roughness * matr.roughness >= MIRROR_ALPHA
+                && matr.specs())
+            {
                 return None;
             }
+
+            // BRDF Total Weight
+            let 总数 = ggx_albedo::ggx_albedo_average(matr.roughness, matr.specular);
+
+            let mut denominv = Vec3::one() - 总数;
+            denominv.apply(|c| if c > 1e-7 { c.recip() } else { 0. });
+
             Some(Self {
                 roughness: matr.roughness,
-                albedo: matr.albedo,
-                metallic: matr.metallic,
+                pigment: matr.albedo * (1. - matr.metallic),
                 specular: matr.specular,
+                denominv,
             })
         }
         fn alldelta(&self) -> bool {
@@ -267,16 +331,11 @@ mod variant {
                 let 进数 = ggx_albedo::ggx_albedo(self.roughness, 进.z, self.specular);
                 // BRDF Exit Weight
                 let 出数: Vec3 = ggx_albedo::ggx_albedo(self.roughness, 出.z, self.specular);
-                // BRDF Total Weight
-                let 总数 = ggx_albedo::ggx_albedo_average(self.roughness, self.specular);
-
-                let mut denominv = Vec3::one() - 总数;
-                denominv.apply(|c| if c > 1e-7 { c.recip() } else { 0. });
-
                 // BRDF Normalized "Unused" Weight
-                let 省 = (Vec3::one() - 进数) * (Vec3::one() - 出数) * denominv;
+                let 省 = (Vec3::one() - 进数) * (Vec3::one() - 出数) * self.denominv;
+
                 // Ray Direction Albedo
-                self.albedo * (1. - self.metallic) * core::f32::consts::FRAC_1_PI * 省
+                self.pigment * core::f32::consts::FRAC_1_PI * 省
             };
             let coat = {
                 let alpha = self.roughness * self.roughness;
@@ -288,12 +347,12 @@ mod variant {
             pigment + coat
         }
         fn density(&self, 进: Vec3, 出: Vec3) -> f32 {
-            self._density(进, 出, self.docoat(出))
+            self._density(进, 出, self.coatwgh(出))
         }
 
         fn sample(&self, 出: Vec3, x: f32, uv: Vec2) -> bsdf::BsdfSample {
-            let docoat = self.docoat(出);
-            let 进 = if x < docoat {
+            let coatwgh = self.coatwgh(出);
+            let 进 = if x < coatwgh {
                 let norm = bsdf::sample_ggx_visible_normal(出, self.roughness * self.roughness, uv);
                 -出.reflected(norm)
             } else {
@@ -302,20 +361,17 @@ mod variant {
             bsdf::BsdfSample {
                 wi: 进,
                 f: self.color(进, 出),
-                pdf: self._density(进, 出, docoat),
+                pdf: self._density(进, 出, coatwgh),
                 delta: false,
             }
         }
     }
     impl Conductive {
         #[inline]
-        fn docoat(&self, 出: Vec3) -> f32 {
-            if self.specular == Vec3::zero() {
-                return 0.;
-            }
-            let 出数 = ggx_albedo::ggx_albedo(self.roughness, 出.z, self.specular);
-            let pigmentwgh = srgb_lum(self.albedo * (1. - self.metallic) * (Vec3::one() - 出数));
-            let coatwgh = srgb_lum(出数);
+        fn coatwgh(&self, 出: Vec3) -> f32 {
+            let flecwgh = ggx_albedo::ggx_albedo(self.roughness, 出.z, self.specular);
+            let coatwgh = srgb_lum(flecwgh);
+            let pigmentwgh = srgb_lum(self.pigment * (Vec3::one() - flecwgh));
 
             if pigmentwgh == 0. {
                 1.
@@ -327,21 +383,21 @@ mod variant {
         }
 
         #[inline]
-        fn _density(&self, 进: Vec3, 出: Vec3, docoat: f32) -> f32 {
-            let pigment = if self.albedo == Vec3::zero() || self.metallic == 1. {
+        fn _density(&self, 进: Vec3, 出: Vec3, coatwgh: f32) -> f32 {
+            let pigment = if self.pigment == Vec3::zero() || coatwgh == 1. {
                 0.
             } else {
-                core::f32::consts::FRAC_1_PI * 进.z
+                (1. - coatwgh) * core::f32::consts::FRAC_1_PI * 进.z
             };
-            let coat = if docoat == 0. {
+            let coat = if coatwgh == 0. {
                 0.
             } else {
                 let alpha = self.roughness * self.roughness;
                 let half = (进 + 出).normalized();
                 let ggx = bsdf::ggx_d(half, alpha) / (1. + bsdf::ggx_lambda(出, alpha));
-                ggx / (4. * 出.z)
+                coatwgh * ggx / (4. * 出.z)
             };
-            (1. - docoat) * pigment + docoat * coat
+            pigment + coat
         }
     }
 
@@ -349,26 +405,36 @@ mod variant {
     struct SmoothConductive {
         // roughness: 0,
         // transmission: 0,
-        albedo: Vec3,
-        metallic: f32,
+        pigment: Vec3,
         specular: Vec3,
+
+        denominv: Vec3,
     }
     impl BSDFVariant for SmoothConductive {
         fn new(matr: &RtMaterial, _: bool) -> Option<Self>
         where
             Self: Sized,
         {
-            if !(matr.transmission == 0. && matr.roughness * matr.roughness < MIRROR_ALPHA) {
+            if !(matr.transmission == 0.
+                && matr.roughness * matr.roughness < MIRROR_ALPHA
+                && matr.specs())
+            {
                 return None;
             }
+
+            let 总数 = schlickavg(matr.specular);
+
+            let mut denominv = Vec3::one() - 总数;
+            denominv.apply(|c| if c > 1e-7 { c.recip() } else { 0. });
+
             Some(Self {
-                albedo: matr.albedo,
-                metallic: matr.metallic,
+                pigment: matr.albedo * (1. - matr.metallic),
                 specular: matr.specular,
+                denominv,
             })
         }
         fn alldelta(&self) -> bool {
-            self.albedo == Vec3::zero() || self.metallic == 1.
+            self.pigment == Vec3::zero()
         }
         fn delta_masses(&self, 出: Vec3) -> (Vec3, Vec3) {
             (schlick(self.specular, 出.z), Vec3::zero())
@@ -377,27 +443,23 @@ mod variant {
         fn color(&self, 进: Vec3, 出: Vec3) -> Vec3 {
             let 进数 = schlick(self.specular, 进.z);
             let 出数 = schlick(self.specular, 出.z);
-            let 总数 = schlickavg(self.specular);
+            let 省 = (Vec3::one() - 进数) * (Vec3::one() - 出数) * self.denominv;
 
-            let mut denominv = Vec3::one() - 总数;
-            denominv.apply(|c| if c > 1e-7 { c.recip() } else { 0. });
-
-            let 省 = (Vec3::one() - 进数) * (Vec3::one() - 出数) * denominv;
-            self.albedo * (1. - self.metallic) * core::f32::consts::FRAC_1_PI * 省
+            self.pigment * core::f32::consts::FRAC_1_PI * 省
         }
         fn density(&self, 进: Vec3, 出: Vec3) -> f32 {
-            self._density(进, self.docoat(出))
+            self._density(进, self.coatwgh(出))
         }
 
         fn sample(&self, 出: Vec3, x: f32, uv: Vec2) -> bsdf::BsdfSample {
-            let docoat = self.docoat(出);
-            if x < docoat {
+            let coatwgh = self.coatwgh(出);
+            if x < coatwgh {
                 let 进 = Vec3::new(-出.x, -出.y, 出.z);
                 let flecwgh = schlick(self.specular, 出.z);
                 bsdf::BsdfSample {
                     wi: 进,
                     f: flecwgh / 出.z,
-                    pdf: docoat,
+                    pdf: coatwgh,
                     delta: true,
                 }
             } else {
@@ -405,7 +467,7 @@ mod variant {
                 bsdf::BsdfSample {
                     wi: 进,
                     f: self.color(进, 出),
-                    pdf: self._density(进, docoat),
+                    pdf: self._density(进, coatwgh),
                     delta: false,
                 }
             }
@@ -413,13 +475,10 @@ mod variant {
     }
     impl SmoothConductive {
         #[inline]
-        fn docoat(&self, 出: Vec3) -> f32 {
-            if self.specular == Vec3::zero() {
-                return 0.;
-            }
-            let 出数 = schlick(self.specular, 出.z);
-            let pigmentwgh = srgb_lum(self.albedo * (1. - self.metallic) * (Vec3::one() - 出数));
-            let coatwgh = srgb_lum(出数);
+        fn coatwgh(&self, 出: Vec3) -> f32 {
+            let flecwgh = schlick(self.specular, 出.z);
+            let coatwgh = srgb_lum(flecwgh);
+            let pigmentwgh = srgb_lum(self.pigment * (Vec3::one() - flecwgh));
 
             if pigmentwgh == 0. {
                 1.
@@ -431,13 +490,12 @@ mod variant {
         }
 
         #[inline]
-        fn _density(&self, 进: Vec3, docoat: f32) -> f32 {
-            let pigment = if self.albedo == Vec3::zero() || self.metallic == 1. {
+        fn _density(&self, 进: Vec3, coatwgh: f32) -> f32 {
+            if self.pigment == Vec3::zero() {
                 0.
             } else {
-                core::f32::consts::FRAC_1_PI * 进.z
-            };
-            (1. - docoat) * pigment
+                (1. - coatwgh) * core::f32::consts::FRAC_1_PI * 进.z
+            }
         }
     }
 
@@ -481,14 +539,13 @@ mod variant {
     struct SmoothDielectric {
         // roughness: 0,
         transmission: f32,
-
-        albedo: Vec3,
-        metallic: f32,
+        pigment: Vec3,
         specular: Vec3,
 
+        denominv: f32,
+        tint: Vec3,
         ior: f32,
         entering: bool,
-        denominv: f32,
     }
     impl BSDFVariant for SmoothDielectric {
         fn new(matr: &RtMaterial, entering: bool) -> Option<Self>
@@ -540,45 +597,43 @@ mod variant {
 
             Some(Self {
                 transmission: matr.transmission,
-                albedo: matr.albedo,
-                metallic: matr.metallic,
+                pigment: matr.albedo * (1. - matr.metallic),
                 specular: matr.specular,
+                denominv,
+                tint: Vec3::one() - (Vec3::broadcast(matr.albedo.component_max()) - matr.albedo),
                 ior: matr.ior,
                 entering,
-                denominv,
             })
         }
         fn alldelta(&self) -> bool {
-            self.albedo == Vec3::zero() || self.metallic == 1. || self.transmission == 1.
+            self.pigment == Vec3::zero() || self.transmission == 1.
         }
         fn delta_masses(&self, 出: Vec3) -> (Vec3, Vec3) {
-            let flecwgh = fresnel(self.ior, self.entering, 出.z).2;
+            let fresnel = fresnel(self.ior, self.entering, 出.z).2;
             (
-                self.specular * flecwgh,
-                self.transmission * self.tint() * (1. - flecwgh),
+                self.specular * fresnel,
+                self.transmission * self.tint * (1. - fresnel),
             )
         }
 
         fn color(&self, 进: Vec3, 出: Vec3) -> Vec3 {
             let 进数 = fresnel(self.ior, self.entering, 进.z).2;
             let 出数 = fresnel(self.ior, self.entering, 出.z).2;
-
             let 省 = (1. - 进数) * (1. - 出数) * self.denominv;
 
-            (1. - self.transmission)
-                * self.albedo
-                * (1. - self.metallic)
-                * core::f32::consts::FRAC_1_PI
-                * 省
+            (1. - self.transmission) * self.pigment * core::f32::consts::FRAC_1_PI * 省
         }
         fn density(&self, 进: Vec3, 出: Vec3) -> f32 {
-            // TODO
-            0.
+            if self.transmission == 1. {
+                return 0.;
+            }
+            let (fracwgh, flecwgh) = self.fracflecwgh(fresnel(self.ior, self.entering, 出.z).2);
+            (1. - fracwgh - flecwgh).max(0.) * core::f32::consts::FRAC_1_PI * 进.z
         }
 
         fn sample(&self, 出: Vec3, x: f32, uv: Vec2) -> bsdf::BsdfSample {
-            let (c, nu_r, flecwgh) = fresnel(self.ior, self.entering, 出.z);
-            let fracwgh = self.transmission * (1. - flecwgh);
+            let (c, nu_r, fresnel) = fresnel(self.ior, self.entering, 出.z);
+            let (fracwgh, flecwgh) = self.fracflecwgh(fresnel);
             if x < flecwgh {
                 let 进 = Vec3::new(-出.x, -出.y, 出.z);
                 if 出.z == 0. {
@@ -586,7 +641,7 @@ mod variant {
                 } else {
                     bsdf::BsdfSample {
                         wi: 进,
-                        f: self.specular * flecwgh / 出.z.abs(),
+                        f: self.specular * fresnel / 出.z.abs(),
                         pdf: flecwgh,
                         delta: true,
                     }
@@ -595,7 +650,7 @@ mod variant {
                 let 进 = Vec3::new(-nu_r * 出.x, -nu_r * 出.y, -出.z.signum() * c).normalized();
                 bsdf::BsdfSample {
                     wi: 进,
-                    f: self.transmission * self.tint() * (1. - flecwgh) * nu_r * nu_r / c.max(1e-6),
+                    f: self.transmission * self.tint * (1. - fresnel) * nu_r * nu_r / c.max(1e-6),
                     pdf: fracwgh,
                     delta: true,
                 }
@@ -612,8 +667,20 @@ mod variant {
     }
     impl SmoothDielectric {
         #[inline]
-        fn tint(&self) -> Vec3 {
-            Vec3::one() - (Vec3::broadcast(self.albedo.component_max()) - self.albedo)
+        fn fracflecwgh(&self, fresnel: f32) -> (f32, f32) {
+            let pigmwgh = srgb_lum(self.pigment) * (1. - fresnel);
+            (
+                self.transmission * (1. - fresnel),
+                self.transmission * fresnel
+                    + (1. - self.transmission)
+                        * if self.pigment == Vec3::zero() {
+                            1.
+                        } else if fresnel == 0. || fresnel == 1. {
+                            fresnel
+                        } else {
+                            (fresnel / (fresnel + pigmwgh)).clamp(0.25, 0.75)
+                        },
+            )
         }
     }
 
@@ -707,7 +774,7 @@ impl Bsdf {
         if if li.z > 0. {
             !(self.ng.dot(wi) > 0.)
         } else {
-            !(self.transmits && li.z != 0. && self.ng.dot(wi) < 0.)
+            !(self.variant.can_all_refract() && self.ng.dot(wi) < 0.)
         } {
             return Vec3::zero();
         }
@@ -724,7 +791,7 @@ impl Bsdf {
         if if li.z > 0. {
             !(self.ng.dot(wi) > 0.)
         } else {
-            !(self.transmits && li.z != 0. && self.ng.dot(wi) < 0.)
+            !(self.variant.can_all_refract() && self.ng.dot(wi) < 0.)
         } {
             return 0.;
         }
@@ -732,22 +799,23 @@ impl Bsdf {
     }
 
     /// u1 picks the lobe, u2 the direction in it. None when no direction
-    /// comes out (wo below the surface, a sample below the horizon). TODO:
-    /// one direction: u1 picks the lobe, u2 the direction in it.
+    /// comes out (wo below the surface, a sample below the horizon).
     pub fn sample(&self, wo: Vec3, u1: f32, u2: Vec2) -> Option<BsdfSample> {
         let lo = self.to_local(wo);
         if !(lo.z > 0. && self.ng.dot(wo) > 0.) {
             return None;
         }
         let sample = self.variant.sample(lo, u1, u2);
-        if sample.pdf == 0. {
+        if !(sample.pdf > 0.) {
             return None;
         }
         let wi = self.to_world(sample.wi);
         if if sample.wi.z > 0. {
             !(self.ng.dot(wi) > 0.)
         } else {
-            !(sample.delta && self.transmits && sample.wi.z != 0. && self.ng.dot(wi) < 0.)
+            // only delta can refract in transmitting medium, unless otherwise stated
+            !(((sample.delta && self.transmits) || self.variant.can_all_refract())
+                && self.ng.dot(wi) < 0.)
         } {
             return None;
         }
