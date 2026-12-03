@@ -16,7 +16,7 @@ const NUM_BINS: usize = 16;
 static SAH: LazyLock<bool> = LazyLock::new(|| OPTIONS.read().unwrap().bvh == "sah");
 
 pub(super) struct BVH<P: Primitive> {
-    primitives: Box<[P]>,
+    pub primitives: Box<[P]>,
     nodes: Vec<Node>,
 }
 

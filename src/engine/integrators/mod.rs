@@ -1,7 +1,9 @@
 mod cook;
+mod kajiya;
 mod whitted;
 
 pub(crate) use cook::*;
+pub(crate) use kajiya::*;
 pub(crate) use whitted::*;
 
 pub(super) const RECAST_EPSILON: f32 = 1e-4;
@@ -19,7 +21,7 @@ pub(super) trait Integrator: Sync + Send {
 
     /// Returns:
     ///  - contribs: weighted color
-    ///  - children: [(weight, pos, dir)]
+    ///  - children: [(weight, pos, dir, prev_density_inv)]
     fn integrate(
         &self,
         world: &super::world::World,
@@ -29,6 +31,7 @@ pub(super) trait Integrator: Sync + Send {
         depth: u16,
     ) -> (
         [ultraviolet::Vec3; 4],
-        [smallvec::SmallVec<[(ultraviolet::Vec3, ultraviolet::Vec3, ultraviolet::Vec3); 2]>; 4],
+        [smallvec::SmallVec<[(ultraviolet::Vec3, ultraviolet::Vec3, ultraviolet::Vec3, f32); 2]>;
+            4],
     );
 }

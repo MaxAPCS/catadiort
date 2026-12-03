@@ -4,104 +4,170 @@ use image::{ImageBuffer, Luma, Rgb, Rgb32FImage, imageops};
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 use ultraviolet::{Rotor3, Vec2, Vec3};
 
-use crate::engine::ray;
-
 use super::Light;
+use crate::{
+    engine::{Sphere, ray},
+    utils::warp,
+};
 
 const UNIFORM_PROB: f64 = 64f64.recip();
 const ONE_MINUS_EPSILON: f64 = 1. - f64::EPSILON;
 
-pub struct EnvironmentLight {
-    tex: Rgb32FImage,
-    // Environment Rotation (radians about +y)
-    rot: f32,
+pub enum EnvironmentLight {
+    Color(Vec3),
+    Uniform(Rgb32FImage),
+    Importance {
+        tex: Rgb32FImage,
+        // Environment Rotation (radians about +y)
+        rot: f32,
 
-    density: Box<[f64]>,
-    row_cdf: Box<[f64]>,
-    col_cdf: Box<[f64]>,
+        density: Box<[f64]>,
+        row_cdf: Box<[f64]>,
+        col_cdf: Box<[f64]>,
+    },
 }
 
 impl Light for EnvironmentLight {
     fn rayto(&self, wpos: Vec3, uv: Vec2) -> ray::LightRay {
-        // Total Luminance
-        let tlum = *self.row_cdf.last().unwrap();
+        match self {
+            Self::Color(color) => {
+                let u = (uv.x as f32).rem_euclid(1.); // wrap
+                let v = (uv.y as f32).min(1. - f32::EPSILON); // clamp
+                ray::LightRay::new(
+                    wpos,
+                    warp::sample_uniform_sphere(Vec2::new(u, v)),
+                    f32::INFINITY,
+                    *color,
+                    warp::uniform_sphere_pdf().recip(),
+                )
+            }
+            Self::Uniform(tex) => {
+                let u = (uv.x as f32).rem_euclid(1.); // wrap
+                let v = (uv.y as f32).min(1. - f32::EPSILON); // clamp
+                ray::LightRay::new(
+                    wpos,
+                    warp::sample_uniform_sphere(Vec2::new(u, v)),
+                    f32::INFINITY,
+                    imageops::sample_bilinear(tex, u, v).unwrap().0.into(),
+                    warp::uniform_sphere_pdf().recip(),
+                )
+            }
+            Self::Importance {
+                tex,
+                rot,
+                density,
+                row_cdf,
+                col_cdf,
+            } => {
+                // Total Luminance
+                let tlum = *row_cdf.last().unwrap();
 
-        if tlum <= 0. {
-            return ray::LightRay::empty();
+                if tlum <= 0. {
+                    return ray::LightRay::empty();
+                }
+
+                let u = (uv.x as f64).rem_euclid(1.); // wrap
+                let v = (uv.y as f64).min(ONE_MINUS_EPSILON); // clamp
+                let (w, h) = (tex.width() as f64, tex.height() as f64);
+
+                let (x, y) = if u < UNIFORM_PROB {
+                    (v, u / UNIFORM_PROB)
+                } else {
+                    // Row Sample Indexing Luminance
+                    let srlum = ((u - UNIFORM_PROB) / (1. - UNIFORM_PROB)) * tlum;
+                    // Row Sampled Index
+                    let sridx = row_cdf
+                        .partition_point(|&l| l <= srlum)
+                        .min(row_cdf.len() - 1);
+                    // Next Row Luminance
+                    let nrlum = row_cdf[sridx];
+                    // Previous Row Luminance
+                    let prlum = if sridx == 0 { 0. } else { row_cdf[sridx - 1] };
+                    // Sampled Row Residual Luminance
+                    let srres = ((srlum - prlum) / (nrlum - prlum)).min(ONE_MINUS_EPSILON);
+
+                    let col_cdf =
+                        &col_cdf[sridx * tex.width() as usize..(sridx + 1) * tex.width() as usize];
+
+                    // Column Total Luminance
+                    let tclum = *col_cdf.last().unwrap();
+                    // Column Sample Indexing Luminance
+                    let sclum = v * tclum;
+                    // Column Sampled Index
+                    let scidx = col_cdf
+                        .partition_point(|&l| l <= sclum)
+                        .min(col_cdf.len() - 1);
+                    // Next Column Luminance
+                    let nclum = col_cdf[scidx];
+                    // Previous Column Luminance
+                    let pclum = if scidx == 0 { 0. } else { col_cdf[scidx - 1] };
+                    // Sampled Column Residual Luminance
+                    let scres = ((sclum - pclum) / (nclum - pclum)).min(ONE_MINUS_EPSILON);
+
+                    let x = (scidx as f64 + scres) / w;
+                    let y = (sridx as f64 + srres) / h;
+                    (x, y)
+                };
+
+                let pix = imageops::sample_bilinear(tex, x as _, y as _).unwrap();
+                let px = ((x * w) as usize).min(tex.width() as usize - 1);
+                let py = ((y * h) as usize).min(tex.height() as usize - 1);
+                let pix_density = (tex.width() * tex.height()) as f64
+                    * density[px + py * tex.width() as usize]
+                    / tlum;
+                let inv_density = 2.
+                    * core::f64::consts::PI
+                    * core::f64::consts::PI
+                    * (y * core::f64::consts::PI).sin()
+                    / (UNIFORM_PROB + (1. - UNIFORM_PROB) * pix_density);
+                ray::LightRay::new(
+                    wpos,
+                    inv_uv((x, y)).rotated_by(Rotor3::from_rotation_xz(-rot)),
+                    f32::INFINITY,
+                    Vec3::from(pix.0),
+                    inv_density as f32,
+                )
+            }
         }
-
-        let u = (uv.x as f64).rem_euclid(1.); // wrap
-        let v = (uv.y as f64).min(ONE_MINUS_EPSILON); // clamp
-        let (w, h) = (self.tex.width() as f64, self.tex.height() as f64);
-
-        let (x, y) = if u < UNIFORM_PROB {
-            (v, u / UNIFORM_PROB)
-        } else {
-            // Row Sample Indexing Luminance
-            let srlum = ((u - UNIFORM_PROB) / (1. - UNIFORM_PROB)) * tlum;
-            // Row Sampled Index
-            let sridx = self
-                .row_cdf
-                .partition_point(|&l| l <= srlum)
-                .min(self.row_cdf.len() - 1);
-            // Next Row Luminance
-            let nrlum = self.row_cdf[sridx];
-            // Previous Row Luminance
-            let prlum = if sridx == 0 {
-                0.
-            } else {
-                self.row_cdf[sridx - 1]
-            };
-            // Sampled Row Residual Luminance
-            let srres = ((srlum - prlum) / (nrlum - prlum)).min(ONE_MINUS_EPSILON);
-
-            let col_cdf = &self.col_cdf
-                [sridx * self.tex.width() as usize..(sridx + 1) * self.tex.width() as usize];
-
-            // Column Total Luminance
-            let tclum = *col_cdf.last().unwrap();
-            // Column Sample Indexing Luminance
-            let sclum = v * tclum;
-            // Column Sampled Index
-            let scidx = col_cdf
-                .partition_point(|&l| l <= sclum)
-                .min(col_cdf.len() - 1);
-            // Next Column Luminance
-            let nclum = col_cdf[scidx];
-            // Previous Column Luminance
-            let pclum = if scidx == 0 { 0. } else { col_cdf[scidx - 1] };
-            // Sampled Column Residual Luminance
-            let scres = ((sclum - pclum) / (nclum - pclum)).min(ONE_MINUS_EPSILON);
-
-            let x = (scidx as f64 + scres) / w;
-            let y = (sridx as f64 + srres) / h;
-            (x, y)
-        };
-
-        let pix = imageops::sample_bilinear(&self.tex, x as _, y as _).unwrap();
-        let px = ((x * w) as usize).min(self.tex.width() as usize - 1);
-        let py = ((y * h) as usize).min(self.tex.height() as usize - 1);
-        let pix_density = (self.tex.width() * self.tex.height()) as f64
-            * self.density[px + py * self.tex.width() as usize]
-            / tlum;
-        let inv_density =
-            2. * core::f64::consts::PI * core::f64::consts::PI * (y * core::f64::consts::PI).sin()
-                / (UNIFORM_PROB + (1. - UNIFORM_PROB) * pix_density);
-        ray::LightRay::new(
-            wpos,
-            inv_uv((x, y)).rotated_by(Rotor3::from_rotation_xz(-self.rot)),
-            f32::INFINITY,
-            Vec3::from(pix.0) * inv_density as f32,
-        )
     }
 
     fn cos_angular_radius(&self, _p: Vec3) -> f32 {
         -1.
     }
+
+    fn density_inv(&self, _rpos: Vec3, dir: Vec3, _pos: Vec3, _norm: Vec3) -> f32 {
+        self.density_inv(dir)
+    }
 }
 
 impl EnvironmentLight {
-    pub fn new(tex: Rgb32FImage, rot: f32) -> Self {
+    #[inline]
+    pub fn density_inv(&self, dir: Vec3) -> f32 {
+        match self {
+            Self::Importance {
+                tex,
+                rot,
+                density,
+                row_cdf,
+                ..
+            } => {
+                let (x, y) = Sphere::uv(dir.rotated_by(Rotor3::from_rotation_xz(*rot)));
+                let px = ((x * tex.width() as f32) as usize).min(tex.width() as usize - 1);
+                let py = ((y * tex.height() as f32) as usize).min(tex.height() as usize - 1);
+                let tlum = *row_cdf.last().unwrap();
+                let pix_density = (tex.width() * tex.height()) as f64
+                    * density[px + py * tex.width() as usize]
+                    / tlum;
+                ((2. * core::f64::consts::PI
+                    * core::f64::consts::PI
+                    * (y as f64 * core::f64::consts::PI).sin())
+                    / (UNIFORM_PROB + (1. - UNIFORM_PROB) * pix_density)) as f32
+            }
+            _ => warp::uniform_sphere_pdf().recip(),
+        }
+    }
+
+    pub fn new_importance(tex: Rgb32FImage, rot: f32) -> Self {
         let pixels = (tex.width() * tex.height()) as usize;
         let mut row_cdf = Vec::with_capacity(tex.height() as _);
         let mut col_cdf = vec![MaybeUninit::uninit(); pixels].into_boxed_slice();
@@ -146,13 +212,23 @@ impl EnvironmentLight {
             row_cdf.push(alum);
         }
 
-        Self {
+        Self::Importance {
             tex,
             rot,
             density: unsafe { density.assume_init() },
             row_cdf: row_cdf.into_boxed_slice(),
             col_cdf: unsafe { col_cdf.assume_init() },
         }
+    }
+
+    #[inline]
+    pub fn new_uniform(tex: Rgb32FImage) -> Self {
+        Self::Uniform(tex)
+    }
+
+    #[inline]
+    pub fn new_color(color: Vec3) -> Self {
+        Self::Color(color)
     }
 }
 

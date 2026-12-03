@@ -21,6 +21,7 @@ impl Integrator for Whitted {
         ray::Rayx4::new(
             basis.eyepos,
             (basis.tofwd + (1. - 2. * y) * basis.totop + (2. * x - 1.) * basis.torgh).normalized(),
+            wider::f32x4_NAN,
         )
     }
 
@@ -32,7 +33,10 @@ impl Integrator for Whitted {
         rays: ray::Rayx4,
         _spls: [&std::sync::Mutex<crate::utils::samplers::AnySampler>; 4],
         depth: u16,
-    ) -> ([Vec3; 4], [smallvec::SmallVec<[(Vec3, Vec3, Vec3); 2]>; 4]) {
+    ) -> (
+        [Vec3; 4],
+        [smallvec::SmallVec<[(Vec3, Vec3, Vec3, f32); 2]>; 4],
+    ) {
         let mut children = [const { smallvec::SmallVec::new_const() }; 4];
         let rwdir = rays.dir;
         let Some(hits) = rays.get() else {
@@ -106,6 +110,7 @@ impl Integrator for Whitted {
                         * (1. - matr.roughness * matr.roughness * RECIP_0D15).max(0.),
                     hit.wpos + wider::copysign(hit.wnorm, reflectdir) * RECAST_EPSILON,
                     reflectdir,
+                    f32::NAN,
                 ))
             }
 
@@ -118,12 +123,14 @@ impl Integrator for Whitted {
                     wgh * matr.specular * fresnel,
                     hit.wpos + wider::copysign(hit.wnorm, reflectdir) * RECAST_EPSILON,
                     reflectdir,
+                    f32::NAN,
                 ));
                 if !refractdir.x.is_nan() {
                     children[i].push((
                         wgh * matr.transmission * (1. - fresnel),
                         hit.wpos + wider::copysign(hit.wnorm, refractdir) * RECAST_EPSILON,
                         refractdir,
+                        f32::NAN,
                     ));
                 }
             }

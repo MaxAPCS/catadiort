@@ -10,7 +10,7 @@
 use std::ffi::{CStr, c_char};
 use std::path::Path;
 
-use crate::options::{Integrator, OPTIONS, Options, RT_HOMEWORK};
+use crate::options::{Integrator, OPTIONS, Options, RT_HOMEWORK, SampleStrategy};
 
 /* scenes ----------------------------------------------------------------- */
 
@@ -439,12 +439,12 @@ fn read_options(args: &[String], tables: &[SceneTable]) -> Option<String> {
                 o.exposure_set = true;
             }
             "--sampler" => {
-                let sampstr = value_of(args, &mut i, a).to_string();
-                match sampstr.as_str().try_into() {
-                    Ok(sampler) => o.sampler = Some(sampler),
+                let s = value_of(args, &mut i, a).to_string();
+                match s.as_str().try_into() {
+                    Ok(s) => o.sampler = Some(s),
                     Err(_) => fail(&format!(
                         "--sampler: independent, stratified, halton or sobol, not '{}'",
-                        sampstr
+                        s
                     )),
                 }
             }
@@ -485,12 +485,10 @@ fn read_options(args: &[String], tables: &[SceneTable]) -> Option<String> {
                 }
             }
             "--ISstrategy" => {
-                o.is_strategy = value_of(args, &mut i, a).to_string();
-                if !["mis", "light", "bsdf"].contains(&o.is_strategy.as_str()) {
-                    fail(&format!(
-                        "--ISstrategy: mis, light or bsdf, not '{}'",
-                        o.is_strategy
-                    ));
+                let s = value_of(args, &mut i, a);
+                match s.try_into() {
+                    Ok(s) => o.is_strategy = s,
+                    Err(_) => fail(&format!("--ISstrategy: mis, light or bsdf, not '{}'", s)),
                 }
             }
             "--env-sampling" => {
@@ -626,8 +624,8 @@ pub fn image_path(display: &str) -> String {
         if !o.aov.is_empty() {
             path = format!("{}_{}", path, o.aov);
         }
-        if o.is_strategy != "mis" {
-            path = format!("{}_{}", path, o.is_strategy);
+        if !matches!(o.is_strategy, SampleStrategy::MultiImportance) {
+            path = format!("{}_{}", path, o.is_strategy.to_string());
         }
         if o.env_sampling == "uniform" {
             path = format!("{}_uniform", path);

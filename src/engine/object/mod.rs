@@ -13,7 +13,6 @@ pub(crate) use lightdirectional::*;
 pub(crate) use lightenvironment::*;
 pub(crate) use lightmesh::*;
 pub(crate) use lightpoint::*;
-pub(crate) use lightsphere::*;
 pub(crate) use lightspot::*;
 pub(crate) use primitivemesh::*;
 pub(crate) use primitivesphere::*;
@@ -28,8 +27,15 @@ pub(super) trait Primitive {
 
 pub(super) trait Light {
     fn rayto(&self, pos: Vec3, uv: Vec2) -> super::ray::LightRay;
+
+    // cookism
     fn cos_angular_radius(&self, p: Vec3) -> f32 {
         let _ = p;
         1.
+    }
+
+    fn density_inv(&self, rpos: Vec3, dir: Vec3, pos: Vec3, norm: Vec3) -> f32 {
+        let _ = (rpos, dir, pos, norm);
+        0.
     }
 }

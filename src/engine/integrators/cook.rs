@@ -43,7 +43,7 @@ impl Integrator for Cook {
 
         let _time: f32x4 = core::array::from_fn(|i| spls[i].next1()).into();
 
-        ray::Rayx4::new(raysrc, raydir)
+        ray::Rayx4::new(raysrc, raydir, wider::f32x4_NAN)
     }
 
     #[inline]
@@ -54,7 +54,10 @@ impl Integrator for Cook {
         rays: ray::Rayx4,
         spls: [&Mutex<samplers::AnySampler>; 4],
         depth: u16,
-    ) -> ([Vec3; 4], [smallvec::SmallVec<[(Vec3, Vec3, Vec3); 2]>; 4]) {
+    ) -> (
+        [Vec3; 4],
+        [smallvec::SmallVec<[(Vec3, Vec3, Vec3, f32); 2]>; 4],
+    ) {
         let mut children = [const { smallvec::SmallVec::new_const() }; 4];
         let rwdir = rays.dir;
         let Some(hits) = rays.get() else {
@@ -209,11 +212,11 @@ impl Integrator for Cook {
                         continue;
                     }
                     let nwdir = nr.dir;
-                    let nirradiance = nr.get();
+                    let nradiance = nr.densityinv * nr.get();
                     diffuse += albedo(-nwdir)
                         * core::f32::consts::FRAC_1_PI
                         * hit.norm.dot(nwdir)
-                        * nirradiance;
+                        * nradiance;
                     let cosout = flecdir.dot(nwdir);
                     if matr.roughness > 0. && matr.specs() && car >= coslobe && cosout >= 0. {
                         let cosh = (hit.wdir + -nwdir).normalized().dot(hit.wdir);
@@ -225,7 +228,7 @@ impl Integrator for Cook {
 
                         let prob = (smoothness + 1.) * core::f32::consts::FRAC_1_PI / 2.
                             * cosout.powf(smoothness);
-                        specular += flecwgh * prob * nirradiance;
+                        specular += flecwgh * prob * nradiance;
                     }
                 }
                 (1. - matr.transmission) * diffuse + specular
@@ -238,6 +241,7 @@ impl Integrator for Cook {
                     wgh * nwgh,
                     hit.wpos + wider::copysign(hit.wnorm, dir) * RECAST_EPSILON,
                     dir,
+                    f32::NAN,
                 ));
             };
 
@@ -367,6 +371,7 @@ impl Integrator for Cook {
                     aodir,
                     self.ao_distance,
                     Vec3::one(),
+                    f32::NAN,
                 );
                 world.obstruct(&mut ar, u16::MAX);
                 ar.occluded()

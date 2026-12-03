@@ -1,17 +1,16 @@
 use std::sync::Mutex;
 
 use ultraviolet::{Vec2x4, Vec3, Vec3x4};
-use wide::f32x4;
+use wide::{CmpEq, f32x4};
 
-use super::{Integrator, RECAST_EPSILON, whitted};
-use crate::engine::{MEDIUM_IOR, ScreenBasis, World, ray, wider};
-use crate::utils::{ggx_albedo, samplers, warp};
+use super::{Integrator, RECAST_EPSILON};
+use crate::engine::{ScreenBasis, World, ray, wider};
+use crate::utils::{bsdf, samplers, warp};
 
 pub struct Kajiya {
     pub lens_radius: f32,
     pub focus_distance: f32,
-    pub ao_distance: f32,
-    pub light_samples: u16,
+    pub samplestrategy: crate::options::SampleStrategy,
 }
 
 impl Integrator for Kajiya {
@@ -43,7 +42,7 @@ impl Integrator for Kajiya {
 
         let _time: f32x4 = core::array::from_fn(|i| spls[i].next1()).into();
 
-        ray::Rayx4::new(raysrc, raydir)
+        ray::Rayx4::new(raysrc, raydir, wider::f32x4_NAN)
     }
 
     #[inline]
@@ -54,15 +53,31 @@ impl Integrator for Kajiya {
         rays: ray::Rayx4,
         spls: [&Mutex<samplers::AnySampler>; 4],
         depth: u16,
-    ) -> ([Vec3; 4], [smallvec::SmallVec<[(Vec3, Vec3, Vec3); 2]>; 4]) {
+    ) -> (
+        [Vec3; 4],
+        [smallvec::SmallVec<[(Vec3, Vec3, Vec3, f32); 2]>; 4],
+    ) {
         let mut children = [const { smallvec::SmallVec::new_const() }; 4];
         let rwdir = rays.dir;
+        let rdensityinv = rays.prev_density_inv;
+        let envpick = (world.num_lights() as f32).recip();
         let Some(hits) = rays.get() else {
-            return ((wghs * world.sample_environmentx4(rwdir)).into(), children);
+            let wmis = Self::power_heuristicx4(
+                world.environmentlight.as_ref().map_or_default(|l| {
+                    let rwdir: [_; 4] = rwdir.into();
+                    rwdir.map(|rwdir| l.density_inv(rwdir)).into()
+                }),
+                rdensityinv.is_nan().blend(f32x4::ONE, rdensityinv),
+            );
+            return (
+                (wghs * wmis * f32x4::splat(envpick) * world.sample_environmentx4(rwdir)).into(),
+                children,
+            );
         };
 
         let mut contribs = [Vec3::zero(); 4];
         let wghs: [_; 4] = wghs.into();
+        let rdensityinv = rdensityinv.as_array_ref();
         let hits: [_; 4] = hits.into();
         for (i, mut hit) in hits.into_iter().enumerate() {
             let wgh = wghs[i];
@@ -70,7 +85,18 @@ impl Integrator for Kajiya {
                 continue;
             }
             if hit.t.is_nan() {
-                contribs[i] = wgh * world.sample_environment(hit.wdir);
+                let wmis = Self::power_heuristic(
+                    world
+                        .environmentlight
+                        .as_ref()
+                        .map_or_default(|l| l.density_inv(hit.wdir)),
+                    if rdensityinv[i].is_nan() {
+                        1.
+                    } else {
+                        rdensityinv[i]
+                    },
+                );
+                contribs[i] = wgh * wmis * envpick * world.sample_environment(hit.wdir);
                 continue;
             }
 
@@ -81,121 +107,40 @@ impl Integrator for Kajiya {
             // Normal Convention
             // norm flip against wdir
             hit.norm = wider::copysign(norm.normalized(), -hit.wdir);
-            // norm flip to wnorm
-            let normf = wider::copysign(hit.norm, hit.wnorm);
             // wnorm is against wdir? (to norm?)
             let entering = hit.wnorm.dot(hit.wdir) <= 0.;
             // wnorm flip against wdir (to norm)
             let wnormf = wider::copysign(hit.wnorm, -hit.wdir);
+            // bsdf follows norm convention
+            let bsdf = bsdf::Bsdf::new(&matr, hit.norm, wnormf, hit.tang.0, entering);
 
             // Sample RNG
             let mut spl = spls[i].lock().unwrap();
-            let neerays = world.lightrays(&hit.wpos, &mut spl, self.light_samples);
-            let specdiruv = spl.next2();
-            let aodir = warp::recenter(warp::sample_cosine_hemisphere(spl.next2()), hit.norm);
+            let lightidx = spl.next1();
+            let lightuv = spl.next2();
+            let bsdfsample = bsdf.sample(-hit.wdir, spl.next1(), spl.next2());
+            let roulette = spl.next1();
             core::mem::drop(spl);
 
-            // Global Computations
-            let flecdir = hit.wdir.reflected(hit.norm);
-            let alpha = matr.roughness * matr.roughness;
-            let smoothness = ((alpha * alpha).recip() * 2. - 2.).max(1.);
+            // Compute Emission
+            if entering && matr.emits() {
+                contribs[i] += wgh * matr.emission
+            }
 
-            // NEE: Cast Shadow Rays
-            let neecolor = {
-                // Directional Absorbed-then-Reemitted Weight ( k_d / PI * cos_jk )
-                let albedo: Box<dyn Fn(Vec3) -> Vec3> = {
-                    if matr.transmission == 0. {
-                        // Opaque
-
-                        if matr.specs() {
-                            // Coated
-
-                            if alpha < 0.001 {
-                                // Smooth Conductor
-
-                                let 进方 = normf.dot(hit.wdir);
-                                let 进数 = matr.specular
-                                    + (Vec3::one() - matr.specular) * (1. - 进方).powi(5);
-                                let 总数 = matr.specular + (Vec3::one() - matr.specular) / 21.;
-
-                                let mut denominv = Vec3::one() / (Vec3::one() - 总数);
-                                denominv.apply(|c| if c.is_finite() { c } else { 0. });
-
-                                Box::new(move |wdir: Vec3| {
-                                    let 出方 = normf.dot(wdir).max(0.);
-                                    let 出数 = matr.specular
-                                        + (Vec3::one() - matr.specular) * (1. - 出方).powi(5);
-                                    let 省 = (Vec3::one() - 进数) * (Vec3::one() - 出数) * denominv;
-                                    matr.albedo * (1. - matr.metallic) * 省
-                                })
-                            } else {
-                                // Rough Conductor
-
-                                // Entrance Direction
-                                let 进方 = normf.dot(hit.wdir);
-                                // BRDF Entrance Weight
-                                let 进数 =
-                                    ggx_albedo::ggx_albedo(matr.roughness, 进方, matr.specular);
-                                // BRDF Total Weight
-                                let 总数 =
-                                    ggx_albedo::ggx_albedo_average(matr.roughness, matr.specular);
-
-                                let mut denominv = Vec3::one() / (Vec3::one() - 总数);
-                                denominv.apply(|c| if c.is_finite() { c } else { 0. });
-
-                                Box::new(move |wdir: Vec3| {
-                                    // Exit Direction
-                                    let 出方 = normf.dot(wdir).max(0.);
-                                    // BRDF Exit Weight
-                                    let 出数: Vec3 =
-                                        ggx_albedo::ggx_albedo(matr.roughness, 出方, matr.specular);
-                                    // BRDF Normalized "Unused" Weight
-                                    let 省 = (Vec3::one() - 进数) * (Vec3::one() - 出数) * denominv;
-                                    // Ray Direction Albedo
-                                    matr.albedo * (1. - matr.metallic) * 省
-                                })
-                            }
-                        } else {
-                            // Uncoated
-
-                            Box::new(|_| matr.albedo * (1. - matr.metallic))
-                        }
-                    } else {
-                        // Translucent
-                        let r0 = ((matr.ior - MEDIUM_IOR) / (matr.ior + MEDIUM_IOR)).powi(2);
-
-                        // Interface Entrance Weight
-                        let 进数 = whitted::schlick(normf.dot(hit.wdir), matr.ior);
-                        // Interface Total Weight
-                        let 总数 = if entering {
-                            r0 + (1. - r0) / 21.
-                        } else {
-                            1. - 20. / 21. * (1. - r0) / (matr.ior * matr.ior)
-                        };
-
-                        let mut denominv = (1. - 总数).recip();
-                        if !denominv.is_finite() {
-                            denominv = 0.;
-                        }
-
-                        Box::new(move |wdir: Vec3| {
-                            // Interface Exit Weight
-                            let 出数 = whitted::schlick(normf.dot(wdir), matr.ior);
-                            // Interface Normalized "Unused" Weight
-                            let 省 = (1. - 进数) * (1. - 出数) * denominv;
-                            // Ray Direction Albedo
-                            matr.albedo * (1. - matr.metallic) * 省
-                        })
+            // Sample Lights
+            'light: {
+                if bsdf.has_non_delta() {
+                    let mut nr = world.brightray(&hit.wpos, lightidx, lightuv);
+                    if nr.occluded() {
+                        break 'light;
                     }
-                };
-
-                let coslobe = (-smoothness.recip()).exp2();
-                let mut specular = Vec3::zero();
-                let mut diffuse = Vec3::zero();
-                for (mut nr, car) in neerays {
-                    if nr.occluded() || hit.norm.dot(nr.dir) <= 0. || wnormf.dot(nr.dir) <= 0. {
-                        continue;
+                    let bsdfthru = bsdf.eval(hit.wdir, nr.dir);
+                    if bsdfthru == Vec3::zero() {
+                        break 'light;
                     }
+                    let bsdfdensityinv = bsdf.pdf(hit.wdir, nr.dir).recip();
+                    let costheta = nr.dir.dot(norm).abs();
+
                     let lpos = nr.pos + nr.dir * nr.max_t;
                     nr.pos += wider::copysign(hit.wnorm, nr.dir) * RECAST_EPSILON;
                     if nr.max_t.is_finite() {
@@ -204,185 +149,54 @@ impl Integrator for Kajiya {
                         nr.dir = ldir / ldst;
                         nr.max_t = ldst - RECAST_EPSILON;
                     }
+
                     world.obstruct(&mut nr, u16::MAX);
-                    if nr.occluded() {
-                        continue;
-                    }
-                    let nwdir = nr.dir;
-                    let nirradiance = nr.get();
-                    diffuse += albedo(-nwdir)
-                        * core::f32::consts::FRAC_1_PI
-                        * hit.norm.dot(nwdir)
-                        * nirradiance;
-                    let cosout = flecdir.dot(nwdir);
-                    if matr.roughness > 0. && matr.specs() && car >= coslobe && cosout >= 0. {
-                        let cosh = (hit.wdir + -nwdir).normalized().dot(hit.wdir);
-                        let flecwgh = if matr.transmission == 0. {
-                            matr.specular + (Vec3::one() - matr.specular) * (1. - cosh).powi(5)
-                        } else {
-                            matr.specular * whitted::schlick(cosh, matr.ior)
-                        };
-
-                        let prob = (smoothness + 1.) * core::f32::consts::FRAC_1_PI / 2.
-                            * cosout.powf(smoothness);
-                        specular += flecwgh * prob * nirradiance;
-                    }
-                }
-                (1. - matr.transmission) * diffuse + specular
-            };
-
-            // TODO specular rays should ignore consumed NEE emission
-
-            let mut child = |nwgh: Vec3, dir: Vec3| {
-                children[i].push((
-                    wgh * nwgh,
-                    hit.wpos + wider::copysign(hit.wnorm, dir) * RECAST_EPSILON,
-                    dir,
-                ));
-            };
-
-            // Spawn Secondary Rays & Compute Transmitted Albedo ( 1-k_t * 1-metal * k_d * 1-Emu_0 )
-            let transalbedo = if matr.transmission == 0. {
-                // Opaque Surfaces
-
-                if matr.specs() {
-                    // Coated
-
-                    // Compute Reflection Weight
-                    let flecwgh = matr.specular
-                        + (Vec3::one() - matr.specular) * (1. - normf.dot(hit.wdir)).powi(5);
-
-                    if matr.roughness == 0. {
-                        // Smooth Conductor
-
-                        // Reflection
-                        child(flecwgh, flecdir);
-
-                        (1. - matr.metallic) * matr.albedo * (Vec3::one() - flecwgh)
+                    let wmis = if nr.delta {
+                        1.
                     } else {
-                        // Rough Conductor
+                        Self::power_heuristic(bsdfdensityinv, nr.densityinv)
+                    };
+                    contribs[i] += wgh * wmis * bsdfthru * costheta * nr.densityinv * nr.get()
+                }
+            }
 
-                        // Sample Specular Reflection Direction
-                        let specflecdir =
-                            warp::recenter(warp::sample_phong_lobe(specdiruv, smoothness), flecdir);
-                        if specflecdir.dot(hit.norm) > 0. {
-                            // Compute Specular Reflection Weight
-                            let specflecwgh = matr.specular
-                                + (Vec3::one() - matr.specular)
-                                    * (1. - (-hit.wdir + specflecdir).normalized().dot(-hit.wdir))
-                                        .powi(5);
-                            // Specular Reflection
-                            child(specflecwgh, specflecdir)
-                        }
+            // Sample BSDF
+            if let Some(bsdfsample) = bsdfsample {
+                let density_inv = bsdfsample.pdf.recip();
+                let mut twgh = wgh * bsdfsample.f * bsdfsample.wi.dot(norm).abs() * density_inv;
 
-                        if alpha < 0.001 {
-                            // Pseudosmooth Conductor
-
-                            (1. - matr.metallic) * matr.albedo * (Vec3::one() - flecwgh)
+                // Russian Roulette (you won't get bored!)
+                if depth < 2 || {
+                    let q = twgh.component_max().min(1.);
+                    twgh /= q; // mutate twgh
+                    roulette < q
+                } {
+                    children[i].push((
+                        twgh,
+                        hit.wpos + wider::copysign(hit.wnorm, bsdfsample.wi) * RECAST_EPSILON,
+                        bsdfsample.wi,
+                        if bsdfsample.delta {
+                            f32::NAN
                         } else {
-                            // Rough Conductor
-
-                            // Entrance Direction
-                            let 进方 = normf.dot(hit.wdir);
-                            // BRDF Entrance Weight
-                            let 进数 = ggx_albedo::ggx_albedo(matr.roughness, 进方, matr.specular);
-                            // BRDF Total Weight
-                            let 总数 =
-                                ggx_albedo::ggx_albedo_average(matr.roughness, matr.specular);
-
-                            let mut coat = Vec3::one() - 进数;
-                            let coatmut = coat.as_mut_array();
-                            let mask: [_; 3] = (Vec3::one() - 总数).into();
-                            for i in 0..3 {
-                                if mask[i] == 0. {
-                                    coatmut[i] = 0.
-                                }
-                            }
-
-                            (1. - matr.metallic) * matr.albedo * coat
-                        }
-                    }
-                } else {
-                    // Uncoated
-
-                    (1. - matr.metallic) * matr.albedo
+                            density_inv
+                        },
+                    ));
                 }
-            } else {
-                // Translucent Surfaces
-
-                // Compute Reflection Weight & Refraction Direction
-                let (flecwgh, fracdir) =
-                    whitted::refraction(hit.wdir, hit.norm, matr.ior, entering);
-                // Compute Refraction Weight
-                let tint =
-                    Vec3::one() - (Vec3::broadcast(matr.albedo.component_max()) - matr.albedo);
-                let eta = if entering {
-                    MEDIUM_IOR / matr.ior
-                } else {
-                    matr.ior / MEDIUM_IOR
-                };
-                let fracwgh = (1. - flecwgh) * tint * eta * eta;
-
-                if matr.roughness == 0. {
-                    // Smooth Dielectric
-
-                    {
-                        // Reflection
-                        child(matr.specular * flecwgh, flecdir)
-                    }
-                    if !fracdir.x.is_nan() {
-                        // Refraction
-                        child(matr.transmission * fracwgh, fracdir)
-                    }
-                } else {
-                    // Rough Dielectric
-
-                    {
-                        // Sample Specular Reflection Direction
-                        let specflecdir =
-                            warp::recenter(warp::sample_phong_lobe(specdiruv, smoothness), flecdir);
-                        if specflecdir.dot(hit.norm) > 0. {
-                            // Specular Reflection
-                            child(matr.specular * flecwgh, specflecdir)
-                        }
-                    }
-                    if !fracdir.x.is_nan() {
-                        // Sample Specular Refraction Direction
-                        let specfracdir =
-                            warp::recenter(warp::sample_phong_lobe(specdiruv, smoothness), fracdir);
-                        if specfracdir.dot(hit.norm) <= 0. {
-                            // Specular Refraction
-                            child(matr.transmission * fracwgh, specfracdir)
-                        }
-                    }
-                }
-
-                (1. - matr.transmission) * (1. - matr.metallic) * matr.albedo * (1. - flecwgh)
-            };
-
-            // Compute Ambient Occlusion Color (k_a * V_ao)
-            let ambientcolor = if self.ao_distance > 0. && world.ambientcolor != Vec3::zero() && {
-                let mut ar = ray::LightRay::new(
-                    hit.wpos + wnormf * RECAST_EPSILON,
-                    aodir,
-                    self.ao_distance,
-                    Vec3::one(),
-                );
-                world.obstruct(&mut ar, u16::MAX);
-                ar.occluded()
-            } {
-                Vec3::zero()
-            } else {
-                world.ambientcolor
-            };
-
-            // Compute Caustic Emission Factor
-            let emissioncoeff = 1.; // TODO
-
-            // Compute Weighted Final Color
-            contribs[i] =
-                wgh * (ambientcolor * transalbedo + neecolor + emissioncoeff * matr.emission)
+            }
         }
         (contribs, children)
+    }
+}
+impl Kajiya {
+    #[inline]
+    fn power_heuristic(a: f32, b: f32) -> f32 {
+        if a == 0. && b == 0. {
+            return 0.;
+        }
+        a * a / (a * a + b * b)
+    }
+    #[inline]
+    fn power_heuristicx4(a: f32x4, b: f32x4) -> f32x4 {
+        (a.cmp_eq(0.) & b.cmp_eq(0.)).blend(f32x4::ZERO, a * a / (a * a + b * b))
     }
 }

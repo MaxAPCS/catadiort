@@ -45,7 +45,7 @@ impl Light for MeshLight {
             let dir = dir / dst;
             if self.wnorm.x.is_nan() {
                 // Point Light
-                return ray::LightRay::new(
+                return ray::LightRay::new_delta(
                     rwpos,
                     dir,
                     dst - self.wrad,
@@ -54,7 +54,7 @@ impl Light for MeshLight {
             } else {
                 // Plane Light
                 let cos = self.wnorm.dot(-dir);
-                return ray::LightRay::new(
+                return ray::LightRay::new_delta(
                     rwpos,
                     dir,
                     dst - RECAST_EPSILON / cos,
@@ -117,7 +117,7 @@ impl Light for MeshLight {
         let (_, matr) = hit.shade(1); // fixme use source depth + 1
 
         let density_inv = twarea * cos / wdst2;
-        ray::LightRay::new(rwpos, wdir, wdst, matr.emission * density_inv)
+        ray::LightRay::new(rwpos, wdir, wdst, matr.emission, density_inv)
     }
 
     fn cos_angular_radius(&self, wpos: Vec3) -> f32 {
@@ -128,6 +128,11 @@ impl Light for MeshLight {
         } else {
             -1.
         }
+    }
+
+    fn density_inv(&self, rpos: Vec3, dir: Vec3, pos: Vec3, norm: Vec3) -> f32 {
+        let twarea = *self.warea.last().unwrap();
+        (twarea * norm.dot(dir).abs()) / (rpos - pos).mag_sq()
     }
 }
 impl MeshLight {

@@ -38,7 +38,7 @@ impl Light for SpotLight {
             (1. - u * u) * (1. - u * u)
         };
 
-        LightRay::new(pos, -dir, dst, self.intensity * cone * reach / dst_sq)
+        LightRay::new(pos, -dir, dst, self.intensity * cone * reach / dst_sq, 1.)
     }
 }
 

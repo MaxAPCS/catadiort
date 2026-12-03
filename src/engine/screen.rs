@@ -205,24 +205,24 @@ impl Screen {
                 if last_pass {
                     continue;
                 }
-                for (idx, spl, (wgh, pos, dir)) in children {
-                    if childaccum.push(idx, wgh, pos, dir, spl) {
-                        let (idxs, wghs, poss, dirs, spls) = childaccum.pop();
+                for (idx, spl, (wgh, pos, dir, prev_density_inv)) in children {
+                    if childaccum.push(idx, wgh, pos, dir, prev_density_inv, spl) {
+                        let (idxs, wghs, poss, dirs, prev_density_inv, spls) = childaccum.pop();
                         dst.push((
                             idxs,
                             wghs.into(),
-                            ray::Rayx4::new(poss.into(), dirs.into()),
+                            ray::Rayx4::new(poss.into(), dirs.into(), prev_density_inv.into()),
                             spls,
                         ));
                     }
                 }
             }
         }
-        if let Some((idxs, wghs, poss, dirs, spls)) = childaccum.flush() {
+        if let Some((idxs, wghs, poss, dirs, prev_density_inv, spls)) = childaccum.flush() {
             dst.push((
                 idxs,
                 wghs.into(),
-                ray::Rayx4::new(poss.into(), dirs.into()),
+                ray::Rayx4::new(poss.into(), dirs.into(), prev_density_inv.into()),
                 spls,
             ));
         }
@@ -281,4 +281,4 @@ impl Screen {
     }
 }
 
-wider::make_accum4!(ChildAccum; wgh: Vec3, pos: Vec3, dir: Vec3, spl: u64);
+wider::make_accum4!(ChildAccum; wgh: Vec3, pos: Vec3, dir: Vec3, prev_density_inv: f32, spl: u64);

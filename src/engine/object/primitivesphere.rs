@@ -19,13 +19,15 @@ pub struct Sphere {
 
     /// Material Properties
     pub(super) material: Arc<Material>,
+
+    pub(super) wrad: f32,
 }
 
 impl Primitive for Sphere {
     #[inline]
     fn bounds(&self) -> (Vec3, Vec3) {
         let owtrans = self.wotrans.inversed();
-        let center = owtrans.transform_point3(Vec3::zero());
+        let center = owtrans.extract_translation();
         let owtrans = owtrans.truncate();
         let half = Vec3::new(
             owtrans.cols[0].mag(),
@@ -278,12 +280,6 @@ impl Sphere {
     }
 
     #[inline]
-    pub fn extract_avg_scale(&self) -> f32 {
-        let inv3 = self.wotrans.inversed().truncate();
-        (inv3.cols[0].mag() + inv3.cols[1].mag() + inv3.cols[2].mag()) / 3.
-    }
-
-    #[inline]
     pub fn uv(opos: Vec3) -> (f32, f32) {
         (
             (f32::atan2(opos.x, opos.z) / (2. * core::f32::consts::PI)).rem_euclid(1.),
@@ -319,9 +315,9 @@ impl Sphere {
     #[inline]
     pub fn tangx4(opos: Vec3x4) -> (Vec3x4, Vec3x4) {
         let du = Vec3x4::new(
-            2.0 * core::f32::consts::PI * opos.z,
+            2.0 * f32x4::PI * opos.z,
             f32x4::ZERO,
-            -2.0 * core::f32::consts::PI * opos.x,
+            -2.0 * f32x4::PI * opos.x,
         );
         let s = (opos.x * opos.x + opos.z * opos.z).sqrt();
         let dv = Vec3x4::blend(
@@ -347,6 +343,7 @@ impl Sphere {
             cutout,
             cutoutparams,
             material,
+            wrad: owtrans.truncate().cols.iter().fold(0., |a, c| a + c.mag()) / 3.,
         }
     }
 }

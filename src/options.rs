@@ -102,6 +102,35 @@ impl ToString for Sampler {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum SampleStrategy {
+    LightImportance,
+    BSDFImportance,
+    MultiImportance,
+}
+
+impl TryFrom<&str> for SampleStrategy {
+    type Error = ();
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        Ok(match value {
+            "mis" => Self::MultiImportance,
+            "light" => Self::LightImportance,
+            "bsdf" => Self::BSDFImportance,
+            _ => return Err(()),
+        })
+    }
+}
+
+impl ToString for SampleStrategy {
+    fn to_string(&self) -> String {
+        match self {
+            Self::MultiImportance => "mis".to_string(),
+            Self::LightImportance => "light".to_string(),
+            Self::BSDFImportance => "bsdf".to_string(),
+        }
+    }
+}
 /// The options, each overriding what the scene file set; "" or a negative
 /// number means "the scene's". cmdline.rs fills them before any scene runs
 #[derive(Debug)]
@@ -142,8 +171,8 @@ pub struct Options {
     pub scene_args: Vec<f32>, /* the numbers after the scene's name: rtSceneArg reads them */
     pub env_sampling: String, /* --env-sampling importance|uniform (HW4): how kajiya samples the environment as
                               a light; whitted and cook ignore it */
-    pub is_strategy: String, /* --ISstrategy mis|light|bsdf (HW4): kajiya's strategies for light that arrives from
-                             the lights, both weighted by MIS or one alone; whitted and cook ignore it */
+    pub is_strategy: SampleStrategy, /* --ISstrategy mis|light|bsdf (HW4): kajiya's strategies for light that arrives from
+                                     the lights, both weighted by MIS or one alone; whitted and cook ignore it */
     pub bvh: String, /* --bvh sah|midpoint: which builder; a renderer with one ignores it (Workflow, step 14) */
     pub scene: String, /* the name of the scene being run, for the TIME line */
 }
@@ -182,7 +211,7 @@ impl Options {
             bsdf_test_args: Vec::new(),
             scene_args: Vec::new(),
             env_sampling: "importance".to_string(),
-            is_strategy: "mis".to_string(),
+            is_strategy: SampleStrategy::MultiImportance,
             bvh: "sah".to_string(),
             scene: String::new(),
         }

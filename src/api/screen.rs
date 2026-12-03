@@ -368,6 +368,7 @@ pub extern "C" fn rtWorldEnd() {
         s.lens_radius = o.lens;
     }
     let light_samples = o.light_samples as _;
+    let samplestrategy = o.is_strategy;
     let seed = o.seed;
 
     if matches!(o.integrator, Integrator::Whitted) {
@@ -380,6 +381,7 @@ pub extern "C" fn rtWorldEnd() {
     let (build_time, render_time, budget, frame) = {
         let mut world = world::take();
         world.ambientcolor = s.ambient.into();
+        world.environmentuniform = o.env_sampling == "uniform";
         world.environmentcolor = s.background.into();
         world.environmenttex = s.environment;
         world.environmentscale = s.environment_scale;
@@ -428,7 +430,17 @@ pub extern "C" fn rtWorldEnd() {
                     screen.process(&cook, &world, s.max_depth);
                     screen
                 }
-                _ => unimplemented!(),
+                Integrator::Kajiya => {
+                    let kajiya = integrators::Kajiya {
+                        lens_radius: s.lens_radius,
+                        focus_distance: s.focus_distance,
+                        samplestrategy,
+                    };
+                    let mut screen =
+                        Screen::create(&kajiya, s.sampler, seed, frame, &basis, res, hslice);
+                    screen.process(&kajiya, &world, s.max_depth);
+                    screen
+                }
             };
 
             frame = screen.write();

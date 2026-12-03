@@ -1,36 +1,35 @@
 use ultraviolet::{Vec2, Vec3, Vec3x4};
 
 use super::{Light, Primitive, primitivesphere::Sphere};
-use crate::engine::{PointLight, ray};
+use crate::engine::{ray, wider};
 use crate::utils::warp;
 
-pub struct SphereLight(Sphere, PointLight);
-
-impl Light for SphereLight {
+impl Light for Sphere {
     fn rayto(&self, wpos: Vec3, uv: Vec2) -> ray::LightRay {
-        if uv.x.is_nan() {
-            return self.1.rayto(wpos, uv);
-        }
-
-        let wcen = self.0.centroid();
+        let wcen = self.centroid();
         let wdir = wcen - wpos;
         let wdstsq = wdir.mag_sq();
-        if wdstsq == 0. {
-            return ray::LightRay::empty();
-        }
-
-        let wrad = self.0.extract_avg_scale();
+        let ratio = self.wrad * self.wrad / wdstsq;
         let wdst = wdstsq.sqrt();
         let wdir = wdir / wdst;
 
-        let ratio = wrad * wrad / wdstsq;
-        if wrad < wdst {
+        if uv.x.is_nan() {
+            return ray::LightRay::new_delta(
+                wpos,
+                wdir,
+                wdst - self.wrad,
+                ratio * core::f32::consts::PI * self.material.prop.emission,
+            );
+        }
+
+        if self.wrad < wdst {
             let one_minus_cos_theta_max = ratio / (1. + (1. - ratio).sqrt());
             let wsdir =
                 warp::recenter(warp::sample_uniform_cone(uv, one_minus_cos_theta_max), wdir);
 
-            let mut ray = ray::Rayx4::new(Vec3x4::splat(wpos), Vec3x4::splat(wsdir));
-            self.0.intersect(&mut ray, u16::MAX);
+            let mut ray =
+                ray::Rayx4::new(Vec3x4::splat(wpos), Vec3x4::splat(wsdir), wider::f32x4_NAN);
+            self.intersect(&mut ray, u16::MAX);
             if ray.hits.is_empty() {
                 return ray::LightRay::empty();
             };
@@ -40,49 +39,44 @@ impl Light for SphereLight {
             let (_, matr) = hit.shade(1); // fixme use source depth + 1
 
             let density_inv = warp::uniform_cone_pdf(one_minus_cos_theta_max).recip();
-            ray::LightRay::new(wpos, wsdir, hit.t, matr.emission * density_inv)
+            ray::LightRay::new(wpos, wsdir, hit.t, matr.emission, density_inv)
         } else {
-            let s = wrad * warp::sample_disk(uv);
-            let (t, b, _) = warp::orthonormal_basis(-wdir);
-            let wsend = wcen + t * s.x + b * s.y;
+            let wsend = wcen + warp::recenter(self.wrad * warp::sample_disk(uv).xyz(), -wdir);
 
             let wsdir = wsend - wpos;
             let wsdstsq = wsdir.mag_sq();
             let wsdst = wsdstsq.sqrt();
             let wsdir = wsdir / wsdst;
 
-            let scale = core::f32::consts::PI * (wdst / wsdst) * (wdstsq + wrad * wrad) / wsdstsq;
-            ray::LightRay::new(wpos, wsdir, wsdst, self.0.material.prop.emission * scale)
+            let scale =
+                core::f32::consts::PI * (wdst / wsdst) * (wdstsq + self.wrad * self.wrad) / wsdstsq;
+            ray::LightRay::new_delta(wpos, wsdir, wsdst, self.material.prop.emission * scale)
         }
     }
 
     fn cos_angular_radius(&self, p: Vec3) -> f32 {
-        let dstsq = (p - self.0.centroid()).mag_sq();
-        let rad = self.0.extract_avg_scale();
-        let radsq = rad * rad;
+        let dstsq = (p - self.centroid()).mag_sq();
+        let radsq = self.wrad * self.wrad;
         if dstsq <= radsq {
             -1.
         } else {
             (1. - radsq / dstsq).sqrt()
         }
     }
-}
-impl SphereLight {
-    pub fn from_emissive(sphere: &Sphere) -> Option<Self> {
-        if !sphere.material.prop.emits() {
-            return None;
+
+    fn density_inv(&self, rpos: Vec3, _dir: Vec3, pos: Vec3, _norm: Vec3) -> f32 {
+        let wdstsq = (rpos - pos).mag_sq();
+        let sinthetasq = self.wrad * self.wrad / wdstsq;
+        if self.wrad * self.wrad < wdstsq {
+            let one_minus_cos_theta_max = sinthetasq / (1. + (1. - sinthetasq).sqrt());
+            warp::uniform_cone_pdf(one_minus_cos_theta_max).recip()
+        } else {
+            0.
         }
-
-        let scale = sphere.extract_avg_scale();
-        let intensity = scale * scale * core::f32::consts::PI * sphere.material.prop.emission;
-
-        Some(Self(
-            sphere.clone(),
-            PointLight {
-                pos: sphere.centroid(),
-                intensity,
-                radius: scale,
-            },
-        ))
+    }
+}
+impl Sphere {
+    pub fn islight(&self) -> bool {
+        self.material.prop.emits()
     }
 }

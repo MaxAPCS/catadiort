@@ -14,16 +14,20 @@ pub(super) struct Rayx4 {
     pub hits: smallvec::SmallVec<[Hitx4; 1]>,
     /// Maximum Depth, post-cutout
     max_t: f32x4,
+    // kajiyaism
+    /// Previous BSDF PDF Reciprocal, or NaN for delta
+    pub prev_density_inv: f32x4,
 }
 
 impl Rayx4 {
     #[inline]
-    pub const fn new(pos: Vec3x4, dir: Vec3x4) -> Self {
+    pub const fn new(pos: Vec3x4, dir: Vec3x4, prev_density_inv: f32x4) -> Self {
         Self {
             pos,
             dir,
             hits: smallvec::SmallVec::new_const(),
             max_t: wider::f32x4_NAN,
+            prev_density_inv,
         }
     }
 
@@ -34,6 +38,7 @@ impl Rayx4 {
             dir: wider::transform_vecx4(trans, self.dir),
             hits: smallvec::SmallVec::new_const(),
             max_t: self.max_t,
+            prev_density_inv: self.prev_density_inv,
         }
     }
 
@@ -79,10 +84,15 @@ pub(super) struct LightRay {
     pub dir: Vec3,
     /// Maximum Hit Time (exclusive)
     pub max_t: f32,
-    /// ( N_j * L_jk * S_jk * p_jk )
-    irradiance: Vec3,
     /// slow-path pre-cutout hits
     pub hits: Vec<Hit>,
+
+    /// N_j * L_jk * S_jk
+    radiance: Vec3,
+    /// 1 / p_jk
+    pub densityinv: f32,
+
+    pub delta: bool,
 }
 
 macro_rules! material {
@@ -95,13 +105,28 @@ macro_rules! material {
 
 impl LightRay {
     #[inline]
-    pub const fn new(pos: Vec3, dir: Vec3, max_t: f32, irradiance: Vec3) -> Self {
+    pub const fn new(pos: Vec3, dir: Vec3, max_t: f32, radiance: Vec3, densityinv: f32) -> Self {
         Self {
             pos,
             dir,
             max_t,
-            irradiance,
             hits: Vec::new(),
+            radiance,
+            densityinv,
+            delta: false,
+        }
+    }
+
+    #[inline]
+    pub const fn new_delta(pos: Vec3, dir: Vec3, max_t: f32, radiance: Vec3) -> Self {
+        Self {
+            pos,
+            dir,
+            max_t,
+            hits: Vec::new(),
+            radiance,
+            densityinv: 1.,
+            delta: true,
         }
     }
 
@@ -111,8 +136,10 @@ impl LightRay {
             pos: Vec3::broadcast(f32::NAN),
             dir: Vec3::broadcast(f32::NAN),
             max_t: f32::NAN,
-            irradiance: Vec3::broadcast(0.),
             hits: Vec::new(),
+            radiance: Vec3::broadcast(0.),
+            densityinv: 0.,
+            delta: true,
         }
     }
 
@@ -122,8 +149,10 @@ impl LightRay {
             pos: trans.transform_point3(self.pos),
             dir: trans.transform_vec3(self.dir),
             max_t: self.max_t,
-            irradiance: self.irradiance,
             hits: Vec::new(),
+            radiance: self.radiance,
+            densityinv: self.densityinv,
+            delta: self.delta,
         }
     }
 
@@ -132,11 +161,11 @@ impl LightRay {
     ///
     /// If hits are pre-cutout, this doesn't help
     pub fn occluded(&self) -> bool {
-        self.irradiance.x <= 0. && self.irradiance.y <= 0. && self.irradiance.z <= 0.
+        self.radiance.x <= 0. && self.radiance.y <= 0. && self.radiance.z <= 0.
     }
 
     #[inline]
-    /// Apply hit to irradiance (fast-path)
+    /// Apply hit to radiance (fast-path)
     ///
     /// If hits are pre-cutout, use the slow path: `.hits.push()`
     pub fn hit(&mut self, material: &Material) {
@@ -147,15 +176,15 @@ impl LightRay {
         #[cfg(not(feature = "shadow_tint"))]
         {
             let _ = material;
-            self.irradiance = Vec3::zero();
+            self.radiance = Vec3::zero();
         }
     }
 
     #[inline]
-    /// Get irradiance
+    /// Get radiance
     pub fn get(self) -> Vec3 {
         debug_assert!(self.hits.is_empty());
-        self.irradiance
+        self.radiance
         // #[cfg(feature = "shadow_tint")]
         // for hit in self.hits.iter() {
         //     let matr = material!(hit.material).prop;
@@ -172,11 +201,11 @@ impl LightRay {
     }
 }
 
-impl core::ops::Mul<f32> for LightRay {
+impl core::ops::Div<f32> for LightRay {
     type Output = Self;
 
-    fn mul(mut self, rhs: f32) -> Self::Output {
-        self.irradiance *= rhs;
+    fn div(mut self, rhs: f32) -> Self::Output {
+        self.densityinv *= rhs;
         self
     }
 }
