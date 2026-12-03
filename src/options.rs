@@ -109,6 +109,28 @@ pub enum SampleStrategy {
     MultiImportance,
 }
 
+impl SampleStrategy {
+    #[inline]
+    pub const fn dolight(&self) -> bool {
+        !matches!(self, Self::BSDFImportance)
+    }
+
+    #[inline]
+    pub const fn onlylight(&self) -> bool {
+        matches!(self, Self::LightImportance)
+    }
+
+    #[inline]
+    pub const fn dobsdf(&self) -> bool {
+        !matches!(self, Self::LightImportance)
+    }
+
+    #[inline]
+    pub const fn onlybsdf(&self) -> bool {
+        matches!(self, Self::BSDFImportance)
+    }
+}
+
 impl TryFrom<&str> for SampleStrategy {
     type Error = ();
 

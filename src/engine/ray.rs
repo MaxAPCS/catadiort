@@ -14,6 +14,7 @@ pub(super) struct Rayx4 {
     pub hits: smallvec::SmallVec<[Hitx4; 1]>,
     /// Maximum Depth, post-cutout
     max_t: f32x4,
+
     // kajiyaism
     /// Previous BSDF PDF Reciprocal, or NaN for delta
     pub prev_density_inv: f32x4,
@@ -67,13 +68,6 @@ impl Rayx4 {
     pub fn get(mut self) -> Option<Hitx4> {
         debug_assert!(self.hits.len() <= 1);
         self.hits.pop()
-        // let Some(mut hit) = self.hits.pop() else {
-        //     return None;
-        // };
-        // for nhit in self.hits {
-        //     hit.apply(nhit);
-        // }
-        // Some(hit)
     }
 }
 
@@ -185,19 +179,6 @@ impl LightRay {
     pub fn get(self) -> Vec3 {
         debug_assert!(self.hits.is_empty());
         self.radiance
-        // #[cfg(feature = "shadow_tint")]
-        // for hit in self.hits.iter() {
-        //     let matr = material!(hit.material).prop;
-        //     self.irradiance *= matr.albedo * matr.transmission;
-        //     if self.occluded() {
-        //         break;
-        //     }
-        // }
-        // #[cfg(not(feature = "shadow_tint"))]
-        // if !self.hits.is_empty() {
-        //     self.irradiance = Vec3::zero();
-        // // }
-        // self.irradiance
     }
 }
 

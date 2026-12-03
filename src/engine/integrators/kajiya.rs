@@ -1,5 +1,4 @@
 use std::sync::Mutex;
-
 use ultraviolet::{Vec2x4, Vec3, Vec3x4};
 use wide::{CmpEq, f32x4};
 
@@ -60,19 +59,33 @@ impl Integrator for Kajiya {
         let mut children = [const { smallvec::SmallVec::new_const() }; 4];
         let rwdir = rays.dir;
         let rdensityinv = rays.prev_density_inv;
-        let envpick = (world.num_lights() as f32).recip();
+        let lights = world.num_lights() as f32;
         let Some(hits) = rays.get() else {
-            let wmis = Self::power_heuristicx4(
-                world.environmentlight.as_ref().map_or_default(|l| {
-                    let rwdir: [_; 4] = rwdir.into();
-                    rwdir.map(|rwdir| l.density_inv(rwdir)).into()
-                }),
-                rdensityinv.is_nan().blend(f32x4::ONE, rdensityinv),
+            let wmis = if self.samplestrategy.onlybsdf() {
+                f32x4::ONE
+            } else {
+                rdensityinv.is_nan().blend(
+                    f32x4::ONE,
+                    if self.samplestrategy.dobsdf() {
+                        let envdensityinv = world.environmentlight.as_ref().map_or_default(|l| {
+                            let rwdir: [_; 4] = rwdir.into();
+                            f32x4::from(rwdir.map(|rwdir| l.density_inv(rwdir)))
+                        });
+                        Self::power_heuristicx4(envdensityinv * lights, rdensityinv)
+                    } else {
+                        f32x4::ZERO
+                    },
+                )
+            };
+            let contribs = wghs * wmis * world.sample_environmentx4(rwdir);
+
+            debug_assert!(
+                contribs.as_array().iter().all(|c| c.is_finite().all()),
+                "{} -> {:?}",
+                wmis,
+                contribs
             );
-            return (
-                (wghs * wmis * f32x4::splat(envpick) * world.sample_environmentx4(rwdir)).into(),
-                children,
-            );
+            return (contribs.into(), children);
         };
 
         let mut contribs = [Vec3::zero(); 4];
@@ -80,23 +93,21 @@ impl Integrator for Kajiya {
         let rdensityinv = rdensityinv.as_array_ref();
         let hits: [_; 4] = hits.into();
         for (i, mut hit) in hits.into_iter().enumerate() {
-            let wgh = wghs[i];
-            if wgh.component_max() <= 0. {
-                continue;
-            }
             if hit.t.is_nan() {
-                let wmis = Self::power_heuristic(
-                    world
+                // Compute Environment
+                let wmis = if self.samplestrategy.onlybsdf() || rdensityinv[i].is_nan() {
+                    // A delta lobe made the current ray
+                    1.
+                } else if self.samplestrategy.dobsdf() {
+                    let envdensityinv = world
                         .environmentlight
                         .as_ref()
-                        .map_or_default(|l| l.density_inv(hit.wdir)),
-                    if rdensityinv[i].is_nan() {
-                        1.
-                    } else {
-                        rdensityinv[i]
-                    },
-                );
-                contribs[i] = wgh * wmis * envpick * world.sample_environment(hit.wdir);
+                        .map_or_default(|l| l.density_inv(hit.wdir));
+                    Self::power_heuristic(envdensityinv * lights, rdensityinv[i])
+                } else {
+                    0.
+                };
+                contribs[i] = wghs[i] * wmis * world.sample_environment(hit.wdir);
                 continue;
             }
 
@@ -122,81 +133,110 @@ impl Integrator for Kajiya {
             let roulette = spl.next1();
             core::mem::drop(spl);
 
-            // Compute Emission
-            if entering && matr.emits() {
-                contribs[i] += wgh * matr.emission
+            if self.samplestrategy.dobsdf() || rdensityinv[i].is_nan() {
+                // Compute Emission
+                if entering && matr.emits() {
+                    // let wmis = if !islight || rdensityinv[i].is_nan() {
+                    //     // the emission belongs to no light in the list or a delta lobe made the current ray
+                    //     1.
+                    // } else {
+                    //     Self::power_heuristic(lights * hit.p.density_inv(), rdensityinv[i])
+                    // };
+                    // contribs[i] += wghs[i] * matr.emission
+                }
             }
 
-            // Sample Lights
-            'light: {
+            if self.samplestrategy.dolight() {
+                // Sample Lights
                 if bsdf.has_non_delta() {
-                    let mut nr = world.brightray(&hit.wpos, lightidx, lightuv);
-                    if nr.occluded() {
-                        break 'light;
-                    }
-                    let bsdfthru = bsdf.eval(hit.wdir, nr.dir);
-                    if bsdfthru == Vec3::zero() {
-                        break 'light;
-                    }
-                    let bsdfdensityinv = bsdf.pdf(hit.wdir, nr.dir).recip();
-                    let costheta = nr.dir.dot(norm).abs();
+                    'light: {
+                        let mut nr = world.brightray(&hit.wpos, lightidx, lightuv);
+                        if nr.occluded() {
+                            break 'light;
+                        }
+                        let bsdfthru = bsdf.eval(-hit.wdir, nr.dir);
+                        if bsdfthru == Vec3::zero() {
+                            break 'light;
+                        }
+                        let costheta = nr.dir.dot(norm).abs();
+                        let wmis = if self.samplestrategy.onlylight()
+                            || rdensityinv[i].is_nan()
+                            || nr.delta
+                        {
+                            // A delta lobe made the current ray or The light sample is of a delta light
+                            1.
+                        } else {
+                            let bsdfdensityinv = bsdf.pdf(-hit.wdir, nr.dir).recip();
+                            Self::power_heuristic(bsdfdensityinv, nr.densityinv)
+                        };
 
-                    let lpos = nr.pos + nr.dir * nr.max_t;
-                    nr.pos += wider::copysign(hit.wnorm, nr.dir) * RECAST_EPSILON;
-                    if nr.max_t.is_finite() {
-                        let ldir = lpos - nr.pos;
-                        let ldst = ldir.mag();
-                        nr.dir = ldir / ldst;
-                        nr.max_t = ldst - RECAST_EPSILON;
-                    }
+                        let lpos = nr.pos + nr.dir * nr.max_t;
+                        nr.pos += wider::copysign(hit.wnorm, nr.dir) * RECAST_EPSILON;
+                        if nr.max_t.is_finite() {
+                            let ldir = lpos - nr.pos;
+                            let ldst = ldir.mag();
+                            nr.dir = ldir / ldst;
+                            nr.max_t = ldst - RECAST_EPSILON;
+                        }
 
-                    world.obstruct(&mut nr, u16::MAX);
-                    let wmis = if nr.delta {
-                        1.
-                    } else {
-                        Self::power_heuristic(bsdfdensityinv, nr.densityinv)
-                    };
-                    contribs[i] += wgh * wmis * bsdfthru * costheta * nr.densityinv * nr.get()
+                        world.obstruct(&mut nr, u16::MAX);
+                        contribs[i] +=
+                            wghs[i] * wmis * bsdfthru * costheta * nr.densityinv * nr.get()
+                    }
                 }
             }
 
             // Sample BSDF
             if let Some(bsdfsample) = bsdfsample {
                 let density_inv = bsdfsample.pdf.recip();
-                let mut twgh = wgh * bsdfsample.f * bsdfsample.wi.dot(norm).abs() * density_inv;
-
-                // Russian Roulette (you won't get bored!)
-                if depth < 2 || {
-                    let q = twgh.component_max().min(1.);
-                    twgh /= q; // mutate twgh
-                    roulette < q
-                } {
-                    children[i].push((
-                        twgh,
-                        hit.wpos + wider::copysign(hit.wnorm, bsdfsample.wi) * RECAST_EPSILON,
-                        bsdfsample.wi,
-                        if bsdfsample.delta {
-                            f32::NAN
-                        } else {
-                            density_inv
-                        },
-                    ));
+                let mut twgh = wghs[i] * bsdfsample.f * bsdfsample.wi.dot(norm).abs() * density_inv;
+                if twgh.component_max() > 0. {
+                    // Russian Roulette (you won't get bored!)
+                    if depth < 2 || {
+                        let q = twgh.component_max().min(1.);
+                        twgh /= q; // mutate twgh
+                        roulette < q
+                    } {
+                        children[i].push((
+                            twgh,
+                            hit.wpos + wider::copysign(hit.wnorm, bsdfsample.wi) * RECAST_EPSILON,
+                            bsdfsample.wi,
+                            if bsdfsample.delta {
+                                f32::NAN
+                            } else {
+                                density_inv
+                            },
+                        ));
+                    }
                 }
             }
         }
+
+        debug_assert!(
+            contribs
+                .iter()
+                .flat_map(|c| c.as_array())
+                .all(|c| c.is_finite())
+        );
         (contribs, children)
     }
 }
 impl Kajiya {
     #[inline]
     fn power_heuristic(a: f32, b: f32) -> f32 {
-        if a == 0. && b == 0. {
-            return 0.;
+        if a.is_infinite() {
+            if b.is_infinite() { 0. } else { 1. }
+        } else if a == 0. && b == 0. {
+            0.
+        } else {
+            a * a / (a * a + b * b)
         }
-        a * a / (a * a + b * b)
     }
     #[inline]
     fn power_heuristicx4(a: f32x4, b: f32x4) -> f32x4 {
-        (a.cmp_eq(0.) & b.cmp_eq(0.)).blend(f32x4::ZERO, a * a / (a * a + b * b))
+        a.is_inf().blend(
+            b.is_inf().blend(f32x4::ZERO, f32x4::ONE),
+            (a.cmp_eq(0.) & b.cmp_eq(0.)).blend(f32x4::ZERO, a * a / (a * a + b * b)),
+        )
     }
 }

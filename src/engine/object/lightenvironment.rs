@@ -1,6 +1,6 @@
 use core::mem::MaybeUninit;
 
-use image::{ImageBuffer, Luma, Rgb, Rgb32FImage, imageops};
+use image::{ImageBuffer, Luma, Rgb32FImage, imageops};
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 use ultraviolet::{Rotor3, Vec2, Vec3};
 
@@ -15,9 +15,14 @@ const ONE_MINUS_EPSILON: f64 = 1. - f64::EPSILON;
 
 pub enum EnvironmentLight {
     Color(Vec3),
-    Uniform(Rgb32FImage),
+    Uniform {
+        tex: Rgb32FImage,
+        scale: f32,
+    },
     Importance {
         tex: Rgb32FImage,
+        // Environment Scale
+        scale: f32,
         // Environment Rotation (radians about +y)
         rot: f32,
 
@@ -30,42 +35,42 @@ pub enum EnvironmentLight {
 impl Light for EnvironmentLight {
     fn rayto(&self, wpos: Vec3, uv: Vec2) -> ray::LightRay {
         match self {
-            Self::Color(color) => {
-                let u = (uv.x as f32).rem_euclid(1.); // wrap
-                let v = (uv.y as f32).min(1. - f32::EPSILON); // clamp
+            Self::Color(color) => ray::LightRay::new(
+                wpos,
+                warp::sample_uniform_sphere(Vec2::new(
+                    (uv.x as f32).rem_euclid(1.),
+                    (uv.y as f32).min(1. - f32::EPSILON),
+                )),
+                f32::INFINITY,
+                *color,
+                warp::uniform_sphere_density_inv(),
+            ),
+            Self::Uniform { tex, scale } => {
+                let uv = Vec2::new(
+                    (uv.x as f32).rem_euclid(1.),
+                    (uv.y as f32).min(1. - f32::EPSILON),
+                ); // wrap, clamp
+                let dir = warp::sample_uniform_sphere(uv);
+
+                let uv = Sphere::uv(dir);
+                let pix = imageops::sample_bilinear(tex, uv.0, uv.1).unwrap();
                 ray::LightRay::new(
                     wpos,
-                    warp::sample_uniform_sphere(Vec2::new(u, v)),
+                    dir,
                     f32::INFINITY,
-                    *color,
-                    warp::uniform_sphere_pdf().recip(),
-                )
-            }
-            Self::Uniform(tex) => {
-                let u = (uv.x as f32).rem_euclid(1.); // wrap
-                let v = (uv.y as f32).min(1. - f32::EPSILON); // clamp
-                ray::LightRay::new(
-                    wpos,
-                    warp::sample_uniform_sphere(Vec2::new(u, v)),
-                    f32::INFINITY,
-                    imageops::sample_bilinear(tex, u, v).unwrap().0.into(),
-                    warp::uniform_sphere_pdf().recip(),
+                    Vec3::from(pix.0) * *scale,
+                    warp::uniform_sphere_density_inv(),
                 )
             }
             Self::Importance {
                 tex,
+                scale,
                 rot,
                 density,
                 row_cdf,
                 col_cdf,
             } => {
-                // Total Luminance
                 let tlum = *row_cdf.last().unwrap();
-
-                if tlum <= 0. {
-                    return ray::LightRay::empty();
-                }
-
                 let u = (uv.x as f64).rem_euclid(1.); // wrap
                 let v = (uv.y as f64).min(ONE_MINUS_EPSILON); // clamp
                 let (w, h) = (tex.width() as f64, tex.height() as f64);
@@ -109,12 +114,13 @@ impl Light for EnvironmentLight {
                     (x, y)
                 };
 
-                let pix = imageops::sample_bilinear(tex, x as _, y as _).unwrap();
                 let px = ((x * w) as usize).min(tex.width() as usize - 1);
                 let py = ((y * h) as usize).min(tex.height() as usize - 1);
                 let pix_density = (tex.width() * tex.height()) as f64
                     * density[px + py * tex.width() as usize]
                     / tlum;
+
+                let pix = imageops::sample_bilinear(tex, x as _, y as _).unwrap();
                 let inv_density = 2.
                     * core::f64::consts::PI
                     * core::f64::consts::PI
@@ -124,7 +130,7 @@ impl Light for EnvironmentLight {
                     wpos,
                     inv_uv((x, y)).rotated_by(Rotor3::from_rotation_xz(-rot)),
                     f32::INFINITY,
-                    Vec3::from(pix.0),
+                    Vec3::from(pix.0) * *scale,
                     inv_density as f32,
                 )
             }
@@ -141,7 +147,6 @@ impl Light for EnvironmentLight {
 }
 
 impl EnvironmentLight {
-    #[inline]
     pub fn density_inv(&self, dir: Vec3) -> f32 {
         match self {
             Self::Importance {
@@ -151,23 +156,31 @@ impl EnvironmentLight {
                 row_cdf,
                 ..
             } => {
-                let (x, y) = Sphere::uv(dir.rotated_by(Rotor3::from_rotation_xz(*rot)));
-                let px = ((x * tex.width() as f32) as usize).min(tex.width() as usize - 1);
-                let py = ((y * tex.height() as f32) as usize).min(tex.height() as usize - 1);
+                let dir = dir.rotated_by(Rotor3::from_rotation_xz(*rot));
+                let (dx, dy, dz) = (dir.x as f64, dir.y as f64, dir.z as f64);
+
+                let rho = f64::hypot(dx, dz);
+                let u = (f64::atan2(dx, dz) * core::f64::consts::FRAC_1_PI / 2.).rem_euclid(1.);
+                let v = f64::atan2(rho, dy) * core::f64::consts::FRAC_1_PI;
+                let sinv = rho / f64::hypot(rho, dy);
+                if !(sinv > 0.) {
+                    return f32::INFINITY;
+                }
+
+                let px = ((u * tex.width() as f64) as usize).min(tex.width() as usize - 1);
+                let py = ((v * tex.height() as f64) as usize).min(tex.height() as usize - 1);
                 let tlum = *row_cdf.last().unwrap();
                 let pix_density = (tex.width() * tex.height()) as f64
                     * density[px + py * tex.width() as usize]
                     / tlum;
-                ((2. * core::f64::consts::PI
-                    * core::f64::consts::PI
-                    * (y as f64 * core::f64::consts::PI).sin())
+                ((2. * core::f64::consts::PI * core::f64::consts::PI * sinv)
                     / (UNIFORM_PROB + (1. - UNIFORM_PROB) * pix_density)) as f32
             }
-            _ => warp::uniform_sphere_pdf().recip(),
+            _ => warp::uniform_sphere_density_inv(),
         }
     }
 
-    pub fn new_importance(tex: Rgb32FImage, rot: f32) -> Self {
+    pub fn new_importance(tex: Rgb32FImage, scale: f32, rot: f32) -> Self {
         let pixels = (tex.width() * tex.height()) as usize;
         let mut row_cdf = Vec::with_capacity(tex.height() as _);
         let mut col_cdf = vec![MaybeUninit::uninit(); pixels].into_boxed_slice();
@@ -176,7 +189,9 @@ impl EnvironmentLight {
         let lum = ImageBuffer::<Luma<f64>, _>::from_vec(
             tex.width(),
             tex.height(),
-            tex.par_pixels().map(luma).collect(),
+            tex.par_pixels()
+                .map(|p| luma(Vec3::from(p.0) * scale))
+                .collect(),
         )
         .unwrap();
         let mut lum = ImageBuffer::from_par_fn(lum.width(), lum.height(), |x, y| {
@@ -192,11 +207,7 @@ impl EnvironmentLight {
             Luma::from([max * theta.sin()])
         });
         let lumflr = ((lum.as_raw().par_iter().sum::<f64>() / lum.len() as f64) * 1e-6).max(1e-20);
-        lum.par_pixels_mut().for_each(|p| {
-            if p[0] < lumflr {
-                p[0] = lumflr
-            }
-        });
+        lum.par_pixels_mut().for_each(|p| p[0] += lumflr);
 
         let mut alum = 0.0f64;
         for (_, row) in lum.enumerate_rows() {
@@ -214,6 +225,7 @@ impl EnvironmentLight {
 
         Self::Importance {
             tex,
+            scale,
             rot,
             density: unsafe { density.assume_init() },
             row_cdf: row_cdf.into_boxed_slice(),
@@ -222,8 +234,8 @@ impl EnvironmentLight {
     }
 
     #[inline]
-    pub fn new_uniform(tex: Rgb32FImage) -> Self {
-        Self::Uniform(tex)
+    pub fn new_uniform(tex: Rgb32FImage, scale: f32) -> Self {
+        Self::Uniform { tex, scale }
     }
 
     #[inline]
@@ -233,7 +245,7 @@ impl EnvironmentLight {
 }
 
 #[inline]
-fn luma(pix: &Rgb<f32>) -> f64 {
+fn luma(pix: Vec3) -> f64 {
     0.2126 * pix[0] as f64 + 0.7152 * pix[1] as f64 + 0.0722 * pix[2] as f64
 }
 

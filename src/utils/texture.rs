@@ -13,8 +13,6 @@
 //! the table, refreshed only when a load or a clear has changed it, so a
 //! lookup never waits on a lock that other threads are taking too.
 
-#![allow(dead_code)] // size and texel are HW4's (the environment as a light)
-
 use image::buffer::ConvertBuffer;
 use image::{Rgb32FImage, RgbImage, Rgba32FImage};
 use std::cell::RefCell;
@@ -275,38 +273,6 @@ pub fn lookup(handle: i32, s: f32, t: f32) -> Vec4 {
 /// around, t clamps at the top and bottom rows, which are the poles.
 pub fn lookup_lat_long(handle: i32, s: f32, t: f32) -> Vec4 {
     sample(handle, s, t, false)
-}
-
-/// A texture's size in texels, None for an invalid handle; and one texel's
-/// linear RGBA, column x of row y (top row first), for building the
-/// environment's sampling distribution (HW4).
-pub fn size(handle: i32) -> Option<(i32, i32)> {
-    with_texture(handle, |tex| tex.map(|t| (t.w, t.h)))
-}
-
-pub fn texel(handle: i32, x: i32, y: i32) -> [f32; 4] {
-    with_texture(handle, |tex| {
-        let Some(tex) = tex else {
-            return [0.0, 0.0, 0.0, 1.0];
-        };
-        let i = (y as usize * tex.w as usize + x as usize) * 4;
-        if tex.rgba8.is_empty() {
-            [
-                tex.rgba_f[i],
-                tex.rgba_f[i + 1],
-                tex.rgba_f[i + 2],
-                tex.rgba_f[i + 3],
-            ]
-        } else {
-            let d = tex.decode;
-            [
-                d[tex.rgba8[i] as usize],
-                d[tex.rgba8[i + 1] as usize],
-                d[tex.rgba8[i + 2] as usize],
-                tables().plain[tex.rgba8[i + 3] as usize],
-            ]
-        }
-    })
 }
 
 /// Free every texture (rtBegin, rtEnd).

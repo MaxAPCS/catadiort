@@ -337,7 +337,7 @@ static void BarbershopScene(const char *name, bool fills)
     rtBegin();
         rtFormat(1920, 1080);
         rtDisplay(name);
-        rtPixelSamples(2048); /* cook and kajiya: the chrome and the mirrors reflect the x1000 window, which
+        rtPixelSamples(512); /* cook and kajiya: the chrome and the mirrors reflect the x1000 window, which
                                  takes many samples to settle; whitted renders one sample */
         rtSampler("halton");
         rtTonemap("filmic", 1.0f);

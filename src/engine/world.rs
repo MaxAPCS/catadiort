@@ -1,7 +1,7 @@
 #[cfg(feature = "bvh")]
 use rayon::iter::{IntoParallelIterator, ParallelIterator};
 use std::sync::Arc;
-use ultraviolet::{Mat4, Rotor3, Rotor3x4, Vec2, Vec3, Vec3x4, Vec4, Vec4x4};
+use ultraviolet::{Mat4, Rotor3, Rotor3x4, Vec2, Vec3, Vec3x4, Vec4x4};
 use wide::f32x4;
 
 #[cfg(feature = "bvh")]
@@ -133,10 +133,11 @@ impl World {
             texture::with_texture(self.environmenttex, |envtex| {
                 envtex.map(|envtex| {
                     if self.environmentuniform {
-                        object::EnvironmentLight::new_uniform(envtex.into())
+                        object::EnvironmentLight::new_uniform(envtex.into(), self.environmentscale)
                     } else {
                         object::EnvironmentLight::new_importance(
                             envtex.into(),
+                            self.environmentscale,
                             self.environmentrotation,
                         )
                     }
@@ -370,48 +371,51 @@ impl World {
     // kajiyaism
     pub(super) fn brightray(&self, point: &Vec3, idx: f32, uv: Vec2) -> ray::LightRay {
         let n = self.num_lights();
-        let idx = ((idx * n as f32).floor() as usize).min(n - 1);
+        if n == 0 {
+            return ray::LightRay::empty();
+        }
 
-        let mut x = 0;
+        let idx = ((idx * n as f32).floor() as usize).min(n - 1);
+        let mut i = 0;
         for l in self.pointlights.iter() {
-            if idx == x {
+            if idx == i {
                 return l.rayto(*point, uv) / n as f32;
             }
-            x += 1;
+            i += 1;
         }
         for l in self.spotlights.iter() {
-            if idx == x {
+            if idx == i {
                 return l.rayto(*point, uv) / n as f32;
             }
-            x += 1;
+            i += 1;
         }
         for l in self.directionallights.iter() {
-            if idx == x {
+            if idx == i {
                 return l.rayto(*point, uv) / n as f32;
             }
-            x += 1;
+            i += 1;
         }
         for (_, l) in self.meshlights.iter() {
-            if idx == x {
+            if idx == i {
                 let l = &l
                     .as_ref()
                     .expect("World::brightray called before World::finish");
                 return l.rayto(*point, uv) / n as f32;
             }
-            x += 1;
+            i += 1;
         }
         for &li in self.spherelights.iter() {
             let l = &self.spheres()[li];
             if !l.islight() {
                 continue;
             }
-            if idx == x {
+            if idx == i {
                 return l.rayto(*point, uv) / n as f32;
             }
-            x += 1;
+            i += 1;
         }
         if let Some(l) = &self.environmentlight {
-            if idx == x {
+            if idx == i {
                 return l.rayto(*point, uv) / n as f32;
             }
         }
@@ -441,8 +445,8 @@ impl World {
         }
         let (u, v) =
             object::Sphere::uv(dir.rotated_by(Rotor3::from_rotation_xz(self.environmentrotation)));
-        let tex = texture::lookup_lat_long(self.environmenttex, u, v) * self.environmentscale;
-        Vec3::from_homogeneous_point(tex) + self.environmentcolor * (1. - tex.w)
+        let tex = texture::lookup_lat_long(self.environmenttex, u, v);
+        tex.xyz() * tex.w * self.environmentscale
     }
 
     pub(super) fn sample_environmentx4(&self, dir: Vec3x4) -> Vec3x4 {
@@ -452,18 +456,17 @@ impl World {
         if self.environmenttex < 0 {
             return Vec3x4::splat(self.environmentcolor);
         }
-        let (u, v) = object::Sphere::uvx4(
-            dir.rotated_by(Rotor3x4::from_rotation_xz(self.environmentrotation.into())),
-        );
-        let (u, v): ([f32; 4], [f32; 4]) = (u.into(), v.into());
-        let tex: [Vec4; 4] =
-            core::array::from_fn(|i| texture::lookup_lat_long(self.environmenttex, u[i], v[i]));
-        let tex: Vec4x4 = tex.into();
+        let (u, v) = object::Sphere::uvx4(dir.rotated_by(Rotor3x4::from_rotation_xz(
+            f32x4::splat(self.environmentrotation),
+        )));
+        let (u, v) = (u.as_array_ref(), v.as_array_ref());
+        let tex = Vec4x4::from(core::array::from_fn(|i| {
+            texture::lookup_lat_long(self.environmenttex, u[i], v[i])
+        }));
         Vec3x4::blend(
             dir.x.is_nan(),
             Vec3x4::zero(),
-            Vec3x4::from_homogeneous_point(tex * f32x4::splat(self.environmentscale))
-                + Vec3x4::splat(self.environmentcolor) * (f32x4::ONE - tex.w),
+            tex.xyz() * tex.w * f32x4::splat(self.environmentscale),
         )
     }
 }

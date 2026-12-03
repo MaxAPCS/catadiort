@@ -69,9 +69,6 @@ impl Integrator for Cook {
         let hits: [_; 4] = hits.into();
         for (i, mut hit) in hits.into_iter().enumerate() {
             let wgh = wghs[i];
-            if wgh.component_max() <= 0. {
-                continue;
-            }
             if hit.t.is_nan() {
                 contribs[i] = wgh * world.sample_environment(hit.wdir);
                 continue;
@@ -237,12 +234,14 @@ impl Integrator for Cook {
             // TODO specular rays should ignore consumed NEE emission
 
             let mut child = |nwgh: Vec3, dir: Vec3| {
-                children[i].push((
-                    wgh * nwgh,
-                    hit.wpos + wider::copysign(hit.wnorm, dir) * RECAST_EPSILON,
-                    dir,
-                    f32::NAN,
-                ));
+                if (wgh * nwgh).component_max() > 0. {
+                    children[i].push((
+                        wgh * nwgh,
+                        hit.wpos + wider::copysign(hit.wnorm, dir) * RECAST_EPSILON,
+                        dir,
+                        f32::NAN,
+                    ));
+                }
             };
 
             // Spawn Secondary Rays & Compute Transmitted Albedo ( 1-k_t * 1-metal * k_d * 1-Emu_0 )

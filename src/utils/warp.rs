@@ -110,7 +110,10 @@ pub fn sample_uniform_sphere(uv: Vec2) -> Vec3 {
     archimedes(z, phi)
 }
 pub const fn uniform_sphere_pdf() -> f32 {
-    core::f32::consts::FRAC_1_PI / 4.
+    core::f32::consts::FRAC_1_PI / 4. // 1/4pi
+}
+pub const fn uniform_sphere_density_inv() -> f32 {
+    4. * core::f32::consts::PI
 }
 
 /// A direction uniform in the cone about +z whose half-angle has cosine

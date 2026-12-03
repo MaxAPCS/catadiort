@@ -229,7 +229,7 @@ impl Screen {
 
         // Finish Pass
         #[cfg(debug_assertions)]
-        println!("screen: pass count dst {}", dst.len() * 4);
+        println!("screen: children {}", dst.len());
     }
 
     #[allow(unused_variables, unused_mut)]

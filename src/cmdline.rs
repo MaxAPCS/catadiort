@@ -484,7 +484,7 @@ fn read_options(args: &[String], tables: &[SceneTable]) -> Option<String> {
                     o.bsdf_test_args.push(args[i].clone());
                 }
             }
-            "--ISstrategy" => {
+            "--ISstrategy" | "--strategy" => {
                 let s = value_of(args, &mut i, a);
                 match s.try_into() {
                     Ok(s) => o.is_strategy = s,
