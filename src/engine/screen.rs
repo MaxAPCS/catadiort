@@ -23,28 +23,35 @@ pub(crate) struct Screen {
 pub(crate) struct ScreenBasis {
     /// Camera position
     pub(super) eyepos: Vec3x4,
-    /// Forward direction (into screen)
-    pub(super) tofwd: Vec3x4,
+    /// Unit Forward direction (into screen)
+    pub(super) fwd: Vec3x4,
     /// Top direction (to screen top)
     pub(super) totop: Vec3x4,
     /// Right direction (to screen right)
     pub(super) torgh: Vec3x4,
+    /// Unit Top direction
+    pub(super) top: Vec3x4,
+    /// Unit Right direction
+    pub(super) rgh: Vec3x4,
 }
 
 impl ScreenBasis {
     pub fn new_normalize(eye: Vec3, lookat: Vec3, up: Vec3, fovy: f32, ar: f32) -> Self {
         let halfheight = (fovy / 2.).tan();
 
-        let tofwd = (lookat - eye).normalized();
-        let up = tofwd.cross(up).cross(tofwd).normalized();
-        let totop = halfheight * up;
-        let torgh = halfheight * ar * tofwd.cross(up);
+        let fwd = (lookat - eye).normalized();
+        let top = fwd.cross(up).cross(fwd).normalized();
+        let totop = halfheight * top;
+        let rgh = fwd.cross(top);
+        let torgh = halfheight * ar * rgh;
 
         Self {
             eyepos: Vec3x4::splat(eye),
-            tofwd: Vec3x4::splat(tofwd),
+            fwd: Vec3x4::splat(fwd),
             totop: Vec3x4::splat(totop),
             torgh: Vec3x4::splat(torgh),
+            top: Vec3x4::splat(top),
+            rgh: Vec3x4::splat(rgh),
         }
     }
 }

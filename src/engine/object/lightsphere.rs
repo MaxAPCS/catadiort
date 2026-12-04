@@ -38,7 +38,7 @@ impl Light for Sphere {
 
             let (_, matr) = self.context(wsdir, &hit).shade(1); // fixme use source depth + 1
 
-            let densityinv = warp::uniform_cone_pdf(one_minus_cos_theta_max).recip();
+            let densityinv = warp::uniform_cone_densityinv(one_minus_cos_theta_max);
             ray::LightRay::new(wpos, wsdir, t, matr.emission, densityinv)
         } else {
             let wsend = wcen + warp::recenter(self.wrad * warp::sample_disk(uv).xyz(), -wdir);
@@ -72,7 +72,7 @@ impl Light for Sphere {
         let sinthetasq = self.wrad * self.wrad / wdstsq;
         if self.wrad * self.wrad < wdstsq {
             let one_minus_cos_theta_max = sinthetasq / (1. + (1. - sinthetasq).sqrt());
-            warp::uniform_cone_pdf(one_minus_cos_theta_max).recip()
+            warp::uniform_cone_densityinv(one_minus_cos_theta_max)
         } else {
             0.
         }

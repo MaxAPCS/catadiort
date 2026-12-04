@@ -31,13 +31,13 @@ impl Integrator for Cook {
 
         let mut raysrc = basis.eyepos;
         let mut raydir =
-            (basis.tofwd + (1. - 2. * y) * basis.totop + (2. * x - 1.) * basis.torgh).normalized();
+            (basis.fwd + (1. - 2. * y) * basis.totop + (2. * x - 1.) * basis.torgh).normalized();
 
         let lens = warp::sample_concentric_diskx4(core::array::from_fn(|i| spls[i].next2()).into());
         if self.lens_radius > 0. {
             raysrc = basis.eyepos
-                + (basis.totop * lens.y + basis.torgh * lens.x) * f32x4::splat(self.lens_radius);
-            let lensdst = basis.eyepos + raydir * (self.focus_distance / (raydir.dot(basis.tofwd)));
+                + (basis.top * lens.y + basis.rgh * lens.x) * f32x4::splat(self.lens_radius);
+            let lensdst = basis.eyepos + raydir * (self.focus_distance / (raydir.dot(basis.fwd)));
             raydir = (lensdst - raysrc).normalized();
         }
 

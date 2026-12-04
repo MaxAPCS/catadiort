@@ -241,7 +241,7 @@ impl Bounds {
             远 = 远.min(tl.max(th));
         }
         远 *= BOX_PAD;
-        (近 <= 远) && (0. < 远) && (近 < ray.max_t)
+        (近 <= 远) && (0. <= 远) && (近 < ray.max_t)
     }
 
     /// Returns: near hit t, or NaN

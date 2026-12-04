@@ -154,7 +154,7 @@ impl LightRay {
     pub fn hit(&mut self, material: &Material) {
         #[cfg(feature = "shadow_tint")]
         {
-            self.irradiance *= material.prop.albedo * material.prop.transmission;
+            self.radiance *= material.prop.albedo * material.prop.transmission;
         }
         #[cfg(not(feature = "shadow_tint"))]
         {

@@ -29,13 +29,13 @@ impl Integrator for Kajiya {
 
         let mut raysrc = basis.eyepos;
         let mut raydir =
-            (basis.tofwd + (1. - 2. * y) * basis.totop + (2. * x - 1.) * basis.torgh).normalized();
+            (basis.fwd + (1. - 2. * y) * basis.totop + (2. * x - 1.) * basis.torgh).normalized();
 
         let lens = warp::sample_concentric_diskx4(core::array::from_fn(|i| spls[i].next2()).into());
         if self.lens_radius > 0. {
             raysrc = basis.eyepos
-                + (basis.totop * lens.y + basis.torgh * lens.x) * f32x4::splat(self.lens_radius);
-            let lensdst = basis.eyepos + raydir * (self.focus_distance / (raydir.dot(basis.tofwd)));
+                + (basis.top * lens.y + basis.rgh * lens.x) * f32x4::splat(self.lens_radius);
+            let lensdst = basis.eyepos + raydir * (self.focus_distance / (raydir.dot(basis.fwd)));
             raydir = (lensdst - raysrc).normalized();
         }
 
@@ -118,17 +118,13 @@ impl Integrator for Kajiya {
             let mut hitc = world.context(rwdir[i], &hit);
             hitc.norm = wider::copysign(hitc.norm, -hitc.wdir);
             let (norm, matr) = hitc.shade(depth);
-
+            // norm flip against wdir
+            let norm = wider::copysign(norm.normalized(), -hitc.wdir);
+            // wnorm flip against wdir (to norm)
+            let wnorm = wider::copysign(hitc.wnorm, -hitc.wdir);
+            // wnorm against wdir?
             let entering = hitc.wnorm.dot(hitc.wdir) <= 0.;
-            let bsdf = bsdf::Bsdf::new(
-                &matr,
-                // norm flip against wdir
-                wider::copysign(norm.normalized(), -hitc.wdir),
-                // wnorm flip against wdir (to norm)
-                wider::copysign(hitc.wnorm, -hitc.wdir),
-                hitc.wtang.0,
-                entering,
-            );
+            let bsdf = bsdf::Bsdf::new(&matr, norm, wnorm, hitc.wtang.0, entering);
 
             // Sample RNG
             let mut spl = spls[i].lock().unwrap();
@@ -141,14 +137,16 @@ impl Integrator for Kajiya {
             if self.samplestrategy.dobsdf() || rdensityinv[i].is_nan() {
                 // Compute Emission
                 if entering && matr.emits() {
-                    let lightdensityinv = world.light_densityinv(
-                        hit.prim, hit.tri, rwpos[i], rwdir[i], hitc.wpos, hitc.wnorm,
-                    );
-                    let wmis = if lightdensityinv.is_nan() || rdensityinv[i].is_nan() {
+                    let lightdensityinv = world
+                        .light_densityinv(hit.prim, hit.tri, rwpos[i], rwdir[i], hitc.wpos, wnorm);
+                    let wmis = if self.samplestrategy.onlybsdf()
+                        || lightdensityinv.is_nan()
+                        || rdensityinv[i].is_nan()
+                    {
                         // the emission belongs to no light in the list or a delta lobe made the current ray
                         1.
                     } else {
-                        Self::power_heuristic(lights * lightdensityinv, rdensityinv[i])
+                        Self::power_heuristic(lightdensityinv * lights, rdensityinv[i])
                     };
                     contribs[i] += wghs[i] * wmis * matr.emission
                 }
@@ -167,11 +165,8 @@ impl Integrator for Kajiya {
                             break 'light;
                         }
                         let costheta = nr.dir.dot(norm).abs();
-                        let wmis = if self.samplestrategy.onlylight()
-                            || rdensityinv[i].is_nan()
-                            || nr.delta
-                        {
-                            // A delta lobe made the current ray or The light sample is of a delta light
+                        let wmis = if self.samplestrategy.onlylight() || nr.delta {
+                            // The light sample is of a delta light
                             1.
                         } else {
                             let bsdfdensityinv = bsdf.pdf(-hitc.wdir, nr.dir).recip();
@@ -179,7 +174,7 @@ impl Integrator for Kajiya {
                         };
 
                         let lpos = nr.pos + nr.dir * nr.max_t;
-                        nr.pos += wider::copysign(hitc.wnorm, nr.dir) * RECAST_EPSILON;
+                        nr.pos += wider::copysign(wnorm, nr.dir) * RECAST_EPSILON;
                         if nr.max_t.is_finite() {
                             let ldir = lpos - nr.pos;
                             let ldst = ldir.mag();
@@ -207,7 +202,7 @@ impl Integrator for Kajiya {
                     } {
                         children[i].push((
                             twgh,
-                            hitc.wpos + wider::copysign(hitc.wnorm, bsdfsample.wi) * RECAST_EPSILON,
+                            hitc.wpos + wider::copysign(wnorm, bsdfsample.wi) * RECAST_EPSILON,
                             bsdfsample.wi,
                             if bsdfsample.delta {
                                 f32::NAN

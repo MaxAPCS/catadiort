@@ -121,7 +121,11 @@ impl World {
             texture::with_texture(self.environmenttex, |envtex| {
                 envtex.map(|envtex| {
                     if self.environmentuniform {
-                        object::EnvironmentLight::new_uniform(envtex.into(), self.environmentscale)
+                        object::EnvironmentLight::new_uniform(
+                            envtex.into(),
+                            self.environmentscale,
+                            self.environmentrotation,
+                        )
                     } else {
                         object::EnvironmentLight::new_importance(
                             envtex.into(),
@@ -194,13 +198,15 @@ impl World {
                 u32::MAX,
                 core::mem::take(&mut self.spheres).into_boxed_slice(),
             ));
-            self.meshbvh
+            let mut old: Vec<_> = core::mem::take(&mut self.meshlights);
+            self.meshlights = self
+                .meshbvh
                 .as_ref()
                 .unwrap()
                 .primitives
                 .iter()
-                .enumerate()
-                .for_each(|(i, mesh)| self.meshlights.swap(i, mesh.oid as usize));
+                .map(|m| core::mem::take(&mut old[m.oid as usize]))
+                .collect();
             self.spherelightidxs = self
                 .spherebvh
                 .as_ref()
@@ -412,9 +418,6 @@ impl World {
             i += 1;
         }
         for l in self.spherelights() {
-            if !l.islight() {
-                continue;
-            }
             if idx == i {
                 return l.rayto(*point, uv) / n as f32;
             }
@@ -443,7 +446,7 @@ impl World {
             #[cfg(feature = "bvh")]
             self.spherebvh
                 .as_ref()
-                .expect("World::context called before World::finish")
+                .expect("World::light_densityinv called before World::finish")
                 .light_densityinv(prim, rpos, rdir, pos, norm)
         } else {
             self.meshlights[prim as usize]
@@ -497,6 +500,9 @@ impl World {
             .as_ref()
             .expect("World::obstruct called before World::finish")
             .obstruct(ray, depth);
+        if ray.occluded() {
+            return;
+        }
         self.meshbvh
             .as_ref()
             .expect("World::obstruct called before World::finish")

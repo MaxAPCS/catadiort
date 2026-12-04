@@ -213,9 +213,9 @@ def compare_pair(a_path, b_path, threshold=None, diff=True, crop=None, partial=F
     limit = threshold_for(a_path, b_path) if threshold is None else threshold
     passed = rmse <= limit
     print("%-40s %s  RMSE %.5f (threshold %.3f)%s" % (name, "PASS" if passed else "FAIL", rmse, limit, note))
-    if diff and mask is not None:
+    if diff:
         d = np.clip(np.abs(a - b).max(axis=2) * 4, 0, 1)
-        if partial:
+        if mask is not None:
             d = np.where(mask, d, 0)
         write_png(os.path.splitext(a_path)[0] + "_diff.png",
                   np.repeat((d * 255 + 0.5).astype(np.uint8)[:, :, None], 3, axis=2))

@@ -20,7 +20,7 @@ impl Integrator for Whitted {
         let y = (wider::cast_f32x4(j) + 0.5) / res.1 as f32;
         ray::Rayx4::new(
             basis.eyepos,
-            (basis.tofwd + (1. - 2. * y) * basis.totop + (2. * x - 1.) * basis.torgh).normalized(),
+            (basis.fwd + (1. - 2. * y) * basis.totop + (2. * x - 1.) * basis.torgh).normalized(),
             wider::f32x4_NAN,
         )
     }

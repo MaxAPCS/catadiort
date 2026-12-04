@@ -124,7 +124,13 @@ pub fn sample_uniform_cone(uv: Vec2, one_minus_cos_theta_max: f32) -> Vec3 {
     archimedes(z, phi)
 }
 pub const fn uniform_cone_pdf(one_minus_cos_theta_max: f32) -> f32 {
+    if one_minus_cos_theta_max <= 0. {
+        return 0.;
+    }
     core::f32::consts::FRAC_1_PI / (2. * one_minus_cos_theta_max)
+}
+pub const fn uniform_cone_densityinv(one_minus_cos_theta_max: f32) -> f32 {
+    (2. * one_minus_cos_theta_max) * core::f32::consts::PI
 }
 
 /// Barycentric coordinates (b0, b1, b2) uniform over a triangle. Density 2
@@ -212,7 +218,7 @@ pub mod test {
                 "uniform_cone" => {
                     let p = sample_uniform_cone(u, 1. - param);
                     let pdf = if p.z >= param {
-                        uniform_cone_pdf(param)
+                        uniform_cone_pdf(1. - param)
                     } else {
                         0.0
                     };

@@ -18,6 +18,7 @@ pub enum EnvironmentLight {
     Uniform {
         tex: Rgb32FImage,
         scale: f32,
+        rot: f32,
     },
     Importance {
         tex: Rgb32FImage,
@@ -45,12 +46,13 @@ impl Light for EnvironmentLight {
                 *color,
                 warp::uniform_sphere_densityinv(),
             ),
-            Self::Uniform { tex, scale } => {
+            Self::Uniform { tex, scale, rot } => {
                 let uv = Vec2::new(
                     (uv.x as f32).rem_euclid(1.),
                     (uv.y as f32).min(1. - f32::EPSILON),
                 ); // wrap, clamp
-                let dir = warp::sample_uniform_sphere(uv);
+                let dir =
+                    warp::sample_uniform_sphere(uv).rotated_by(Rotor3::from_rotation_xz(-rot));
 
                 let uv = Sphere::bc(dir);
                 let pix = imageops::sample_bilinear(tex, uv.0, uv.1).unwrap();
@@ -234,8 +236,8 @@ impl EnvironmentLight {
     }
 
     #[inline]
-    pub fn new_uniform(tex: Rgb32FImage, scale: f32) -> Self {
-        Self::Uniform { tex, scale }
+    pub fn new_uniform(tex: Rgb32FImage, scale: f32, rot: f32) -> Self {
+        Self::Uniform { tex, scale, rot }
     }
 
     #[inline]
