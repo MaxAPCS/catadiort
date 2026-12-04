@@ -10,6 +10,7 @@ pub struct Kajiya {
     pub lens_radius: f32,
     pub focus_distance: f32,
     pub samplestrategy: crate::options::SampleStrategy,
+    pub max_depth: u16,
 }
 
 impl Integrator for Kajiya {
@@ -38,8 +39,6 @@ impl Integrator for Kajiya {
             let lensdst = basis.eyepos + raydir * (self.focus_distance / (raydir.dot(basis.fwd)));
             raydir = (lensdst - raysrc).normalized();
         }
-
-        let _time: f32x4 = core::array::from_fn(|i| spls[i].next1()).into();
 
         ray::Rayx4::new(raysrc, raydir, wider::f32x4_NAN)
     }
@@ -124,15 +123,6 @@ impl Integrator for Kajiya {
             let wnorm = wider::copysign(hitc.wnorm, -hitc.wdir);
             // wnorm against wdir?
             let entering = hitc.wnorm.dot(hitc.wdir) <= 0.;
-            let bsdf = bsdf::Bsdf::new(&matr, norm, wnorm, hitc.wtang.0, entering);
-
-            // Sample RNG
-            let mut spl = spls[i].lock().unwrap();
-            let lightidx = spl.next1();
-            let lightuv = spl.next2();
-            let bsdfsample = bsdf.sample(-hitc.wdir, spl.next1(), spl.next2());
-            let roulette = spl.next1();
-            core::mem::drop(spl);
 
             if self.samplestrategy.dobsdf() || rdensityinv[i].is_nan() {
                 // Compute Emission
@@ -152,6 +142,22 @@ impl Integrator for Kajiya {
                 }
             }
 
+            if depth == self.max_depth {
+                continue;
+            }
+
+            // Sample RNG
+            let mut spl = spls[i].lock().unwrap();
+            let lightidx = spl.next1();
+            let lightuv = spl.next2();
+            let bsdfidx = spl.next1();
+            let bsdfuv = spl.next2();
+            let roulette = spl.next1();
+            core::mem::drop(spl);
+
+            // Build BSDF
+            let bsdf = bsdf::Bsdf::new(&matr, norm, wnorm, hitc.wtang.0, entering);
+
             if self.samplestrategy.dolight() {
                 // Sample Lights
                 if bsdf.has_non_delta() {
@@ -164,7 +170,6 @@ impl Integrator for Kajiya {
                         if bsdfthru == Vec3::zero() {
                             break 'light;
                         }
-                        let costheta = nr.dir.dot(norm).abs();
                         let wmis = if self.samplestrategy.onlylight() || nr.delta {
                             // The light sample is of a delta light
                             1.
@@ -172,6 +177,7 @@ impl Integrator for Kajiya {
                             let bsdfdensityinv = bsdf.pdf(-hitc.wdir, nr.dir).recip();
                             Self::power_heuristic(bsdfdensityinv, nr.densityinv)
                         };
+                        let costheta = nr.dir.dot(norm).abs();
 
                         let lpos = nr.pos + nr.dir * nr.max_t;
                         nr.pos += wider::copysign(wnorm, nr.dir) * RECAST_EPSILON;
@@ -190,7 +196,7 @@ impl Integrator for Kajiya {
             }
 
             // Sample BSDF
-            if let Some(bsdfsample) = bsdfsample {
+            if let Some(bsdfsample) = bsdf.sample(-hitc.wdir, bsdfidx, bsdfuv) {
                 let densityinv = bsdfsample.pdf.recip();
                 let mut twgh = wghs[i] * bsdfsample.f * bsdfsample.wi.dot(norm).abs() * densityinv;
                 if twgh.component_max() > 0. {

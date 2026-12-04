@@ -435,6 +435,7 @@ pub extern "C" fn rtWorldEnd() {
                         lens_radius: s.lens_radius,
                         focus_distance: s.focus_distance,
                         samplestrategy,
+                        max_depth: s.max_depth,
                     };
                     let mut screen =
                         Screen::create(&kajiya, s.sampler, seed, frame, &basis, res, hslice);

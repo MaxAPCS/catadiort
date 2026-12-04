@@ -1,6 +1,6 @@
-# ECE/CS 285 HW3: a distributed ray tracer
+# ECE/CS 285 HW4: a path tracer
 
-## Build
+## Builds
 `cargo build --release`
 
 Many switches are gated behind compile flags. For brute-force, use `--no-default-features`. For each aov view, use the respective `-F aov___`.
@@ -9,9 +9,35 @@ Artifact can be found at [target/release/catadiort](target/release/catadiort)
 
 Must be run with assets/ in working directory. Run `catadiort` with no arguments for help.
 
-## Results
+Profiling Build: `CARGO_PROFILE_RELEASE_DEBUG=true RUSTFLAGS="-Clink-arg=-Wl,--no-rosegment" cargo build --release`
+
+## Notes
 
 Platform: Linux x86_64
+
+Time limits have a granularity of `RAY_CONCURRENCY` set in [src/api/screen.rs](src/api/screen.rs), currently 2^24. My parallel iterative structure does not complete a single pixel at a time, so perfect cutoff is impossible.
+
+**HW2 Extra Credit:**
+- Full SIMD Intersections (10)
+- Mesh Instancing and Two-Layer BVH (10)
+- Tinted Transparent Shadows (3) [compile flag `shadow_tint`]
+
+**HW3 Extra Credit:**
+- Sobol Sampler (5)
+- Gaussian Pixel Filter (3) [compile flag `gaussian_weights`]
+
+AI was used strictly to debug/check for errors. All code written by hand.
+
+## HW4 Results
+
+### BSDFs
+All bsdfs pass.
+[renders/bsdftest.txt](renders/bsdftest.txt)
+
+### Writeup
+I've realized that a lot of the challenge I've faced has been result of architectural differences I've made from the reference. The extra credit from the HW2 meant a massive amount of additional headache, and I've been working with it the entire time. HW4 has been better, especially considering how self-consistent it is (less branching logic, fewer edge cases) and well-covered the bsdftest is (errors easier to track) compared to HW3. I think the hardest thing has been simply searching for rogue sources of incorrect noise, which is extremely hard to determine.
+
+## HW3 Results
 
 ### Warps
 All warps pass under all samplers.
@@ -137,27 +163,11 @@ Antialiasing is a primary scene of difference. Cook makes many samples per pixel
 Depth of Field is also obvious- Cook's use of sampling means depth of field from many film and lens points is possible.
 CornellBox also now has soft shadows.
 
-## Footnotes
-
-HW2's statement:
-> This project in total was extremely challenging. I may have overscoped by attempting to complete the entire thing with SIMD, and spent a long time perfecting the architecture to ensure everything went smoothly. In particular, it was challenging to hunt down very specific bugs in NaN handling (which I used as a sentinel for empty lanes). I think that I had a good shot, but didn't end up having enough time to complete what I wanted to.
-
 Once again, this has been extremely difficult. It was challenging working through debt from the previous week, and it also took a long time sifting through reference documents to find every little edge case. In particular, deciphering the illumination model was extraordinarily challenging, as the branching behavior of the ambient term was not clear (clear/opaque, coated/uncoated, smooth/rough), and the formulas for each were obfuscated and distant. I managed to recognize each pattern eventually, and I believe my implementation is now correct.
 
-Whitted no longer matches for some scenes (regression).
 The sampling order has not been preseved.
-There is no environment light.
 There is no caustic suppression nor specular term lobe filtering.
 
-Time limits have a granularity of `RAY_CONCURRENCY`, currently 2^22. My parallel iterative structure does not complete a single pixel at a time, so perfect cutoff is impossible. However, progress is still reported, and is quite accurate- use that instead.
-
-**HW2 Extra Credit:**
-- Full SIMD Intersections (10)
-- Mesh Instancing and Two-Layer BVH (10)
-- Tinted Transparent Shadows (3)
-
-**HW3 Extra Credit:**
-- Sobol Sampler (5)
-- Gaussian Pixel Filter (3) [compile flag `gaussian_weights`]
-
-AI was used strictly to debug/check for errors. All code written by hand.
+## HW2 Results
+### Writeup
+This project in total was extremely challenging. I may have overscoped by attempting to complete the entire thing with SIMD, and spent a long time perfecting the architecture to ensure everything went smoothly. In particular, it was challenging to hunt down very specific bugs in NaN handling (which I used as a sentinel for empty lanes). I think that I had a good shot, but didn't end up having enough time to complete what I wanted to.

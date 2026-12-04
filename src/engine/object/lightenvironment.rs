@@ -192,7 +192,7 @@ impl EnvironmentLight {
             tex.width(),
             tex.height(),
             tex.par_pixels()
-                .map(|p| luma(Vec3::from(p.0) * scale))
+                .map(|p| srgb_lum(Vec3::from(p.0) * scale))
                 .collect(),
         )
         .unwrap();
@@ -247,7 +247,7 @@ impl EnvironmentLight {
 }
 
 #[inline]
-fn luma(pix: Vec3) -> f64 {
+fn srgb_lum(pix: Vec3) -> f64 {
     0.2126 * pix[0] as f64 + 0.7152 * pix[1] as f64 + 0.0722 * pix[2] as f64
 }
 

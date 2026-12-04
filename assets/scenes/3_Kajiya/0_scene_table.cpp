@@ -18,6 +18,7 @@ void MaterialBalls(void);
 void EnvLit(void); /* also with --env-sampling uniform */
 void Caustics(void); /* the light through glass that kajiya cannot find */
 void NormalMap(void); /* a normal map, which needs the hit's tangents */
+void Ghost(void);
 
 /* 2_CompareScenes/ */
 void SponzaGI(void);
@@ -31,6 +32,7 @@ void JunkShop(void);
 
 extern "C" const RtSceneEntry RT_SCENES_HW4[] = {
     /* 1_TestScenes/ */
+    {"Ghost", Ghost, "test"},
     {"Furnace", Furnace, "test"},
     {"VeachMIS", VeachMIS, "test"},
     {"MaterialBalls", MaterialBalls, "test"},
