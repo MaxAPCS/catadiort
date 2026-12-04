@@ -66,15 +66,17 @@ impl Integrator for Cook {
 
         let mut contribs = [Vec3::zero(); 4];
         let wghs: [_; 4] = wghs.into();
+        let rwdir: [_; 4] = rwdir.into();
         let hits: [_; 4] = hits.into();
-        for (i, mut hit) in hits.into_iter().enumerate() {
+        for (i, hit) in hits.into_iter().enumerate() {
             let wgh = wghs[i];
             if hit.t.is_nan() {
-                contribs[i] = wgh * world.sample_environment(hit.wdir);
+                contribs[i] = wgh * world.sample_environment(rwdir[i]);
                 continue;
             }
 
             // Shade
+            let mut hit = world.context(rwdir[i], &hit);
             hit.norm = wider::copysign(hit.norm, -hit.wdir);
             let (norm, matr) = hit.shade(depth);
 

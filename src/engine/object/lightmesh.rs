@@ -3,22 +3,19 @@ use std::sync::Arc;
 use ultraviolet::{Mat4, Vec2, Vec3};
 
 use super::{Light, primitivemesh::*};
-use crate::api::{RtCutoutFn, RtShadeContext};
-use crate::engine::{Material, integrators::RECAST_EPSILON, ray};
+use crate::engine::{Cutout, Material, Primitive, integrators::RECAST_EPSILON, ray};
 use crate::utils::{hashing::ONE_MINUS_EPSILON, warp};
 
 pub struct MeshLight {
+    cutout: Cutout,
+    material: Arc<Material>,
+
     /// World to Object Transform
     wotrans: Mat4,
     /// Object to World Transform
     owtrans: Mat4,
     /// Object to World Dual Transform
     owtrans_dual: Mat4,
-    /// Cutout Shader Reference
-    cutout: RtCutoutFn,
-    cutoutparams: Option<Arc<[u8]>>,
-    /// Material Properties
-    material: Arc<Material>,
 
     /// Objectspace Triangles
     pub otris: Arc<[Tri]>,
@@ -81,7 +78,7 @@ impl Light for MeshLight {
             uv.y,
         ));
         // Sampled Objectspace Position
-        let sopos = sotri.opos(sbc);
+        let sopos = sotri.opos((sbc.y, sbc.z));
         // Sampled Worldspace Position
         let swpos = self.owtrans.transform_point3(sopos);
 
@@ -101,23 +98,31 @@ impl Light for MeshLight {
         let odst = odir.mag();
         let odir = odir / odst;
 
-        let mut hit = sotri.hit(sopos, odir, odst, (sbc.y, sbc.z));
+        let mut hit = sotri.context(
+            odir,
+            &ray::Hit {
+                t: odst,
+                uv: (sbc.y, sbc.z),
+                prim: u32::MAX,
+                tri: u32::MAX,
+            },
+        );
         hit.opos = sopos;
         hit.wpos = swpos;
         hit.wdir = wdir;
         hit.wnorm = wnorm;
         hit.t = wdst;
         hit.norm = self.owtrans_dual.transform_vec3(hit.norm).normalized();
-        hit.tang.0 = self.owtrans_dual.transform_vec3(hit.tang.0);
-        hit.tang.1 = self.owtrans_dual.transform_vec3(hit.tang.1);
-        hit.material = Some(self.material.clone());
-        if !self.cutout(&hit, u16::MAX) {
+        hit.wtang.0 = self.owtrans_dual.transform_vec3(hit.wtang.0);
+        hit.wtang.1 = self.owtrans_dual.transform_vec3(hit.wtang.1);
+        hit.material = self.material.clone();
+        if !self.cutout.cutout(&hit, u16::MAX) {
             return ray::LightRay::empty();
         }
         let (_, matr) = hit.shade(1); // fixme use source depth + 1
 
-        let density_inv = twarea * cos / wdst2;
-        ray::LightRay::new(rwpos, wdir, wdst, matr.emission, density_inv)
+        let densityinv = twarea * cos / wdst2;
+        ray::LightRay::new(rwpos, wdir, wdst, matr.emission, densityinv)
     }
 
     fn cos_angular_radius(&self, wpos: Vec3) -> f32 {
@@ -130,9 +135,9 @@ impl Light for MeshLight {
         }
     }
 
-    fn density_inv(&self, rpos: Vec3, dir: Vec3, pos: Vec3, norm: Vec3) -> f32 {
+    fn densityinv(&self, rpos: Vec3, rdir: Vec3, pos: Vec3, norm: Vec3) -> f32 {
         let twarea = *self.warea.last().unwrap();
-        (twarea * norm.dot(dir).abs()) / (rpos - pos).mag_sq()
+        (twarea * norm.dot(rdir).abs()) / (rpos - pos).mag_sq()
     }
 }
 impl MeshLight {
@@ -186,12 +191,12 @@ impl MeshLight {
             .sqrt();
 
         Some(Self {
+            cutout: meshref.cutout.clone(),
+            material: meshref.material.clone(),
+
             wotrans,
             owtrans,
             owtrans_dual,
-            cutout: meshref.cutout,
-            cutoutparams: meshref.cutoutparams.clone(),
-            material: meshref.material.clone(),
 
             otris: triangles,
             warea: warea.into_boxed_slice(),
@@ -203,26 +208,5 @@ impl MeshLight {
                 Vec3::broadcast(f32::NAN)
             },
         })
-    }
-
-    #[inline]
-    fn cutout(&self, hit: &ray::Hit, depth: u16) -> bool {
-        let Some(cutout) = self.cutout else {
-            return true;
-        };
-        let mut ctx = RtShadeContext::new(
-            &self.cutoutparams,
-            hit.wpos,
-            hit.wdir,
-            hit.wnorm,
-            hit.t,
-            hit.opos,
-            hit.norm,
-            hit.tang,
-            hit.uv,
-            depth,
-            self.material.prop,
-        );
-        (unsafe { cutout(&mut ctx) } != 0)
     }
 }

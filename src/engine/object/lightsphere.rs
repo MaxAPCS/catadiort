@@ -33,13 +33,13 @@ impl Light for Sphere {
             if ray.hits.is_empty() {
                 return ray::LightRay::empty();
             };
-            let hits: [_; 4] = ray.hits.swap_remove(0).into();
-            let hit = &hits[0];
+            let [hit, ..]: [_; 4] = ray.hits.swap_remove(0).into();
+            let t = hit.t;
 
-            let (_, matr) = hit.shade(1); // fixme use source depth + 1
+            let (_, matr) = self.context(wsdir, &hit).shade(1); // fixme use source depth + 1
 
-            let density_inv = warp::uniform_cone_pdf(one_minus_cos_theta_max).recip();
-            ray::LightRay::new(wpos, wsdir, hit.t, matr.emission, density_inv)
+            let densityinv = warp::uniform_cone_pdf(one_minus_cos_theta_max).recip();
+            ray::LightRay::new(wpos, wsdir, t, matr.emission, densityinv)
         } else {
             let wsend = wcen + warp::recenter(self.wrad * warp::sample_disk(uv).xyz(), -wdir);
 
@@ -64,7 +64,10 @@ impl Light for Sphere {
         }
     }
 
-    fn density_inv(&self, rpos: Vec3, _dir: Vec3, pos: Vec3, _norm: Vec3) -> f32 {
+    fn densityinv(&self, rpos: Vec3, _dir: Vec3, pos: Vec3, _norm: Vec3) -> f32 {
+        if !self.material.prop.emits() {
+            return f32::NAN;
+        }
         let wdstsq = (rpos - pos).mag_sq();
         let sinthetasq = self.wrad * self.wrad / wdstsq;
         if self.wrad * self.wrad < wdstsq {

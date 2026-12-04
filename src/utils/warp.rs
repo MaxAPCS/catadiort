@@ -112,7 +112,7 @@ pub fn sample_uniform_sphere(uv: Vec2) -> Vec3 {
 pub const fn uniform_sphere_pdf() -> f32 {
     core::f32::consts::FRAC_1_PI / 4. // 1/4pi
 }
-pub const fn uniform_sphere_density_inv() -> f32 {
+pub const fn uniform_sphere_densityinv() -> f32 {
     4. * core::f32::consts::PI
 }
 

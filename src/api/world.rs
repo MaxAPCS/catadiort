@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use ultraviolet::{Mat4, Vec3};
 
 use super::*;
-use crate::engine::{DirectionalLight, Material, Mesh, PointLight, SpotLight, World};
+use crate::engine::{Cutout, DirectionalLight, Material, Mesh, PointLight, SpotLight, World};
 
 struct WorldState {
     pub shader: RtShaderFn,
@@ -165,16 +165,14 @@ pub extern "C" fn rtSphere(radius: RtFloat) {
     }
     let ctm = transform::get();
     let mut os = OBJECTSTATE.lock().unwrap();
-    let cutout = os.cutout;
-    let cutoutparams = os.cutoutparams.clone();
+    let cutout = Cutout {
+        cutout: os.cutout,
+        cutoutparams: os.cutoutparams.clone(),
+    };
     let material = Arc::new(os.last_material().clone());
 
-    os.world.sphere_create(
-        ctm * Mat4::from_scale(radius),
-        cutout,
-        cutoutparams,
-        material,
-    );
+    os.world
+        .sphere_create(ctm * Mat4::from_scale(radius), cutout, material);
 }
 
 /// # Safety
@@ -230,19 +228,17 @@ pub unsafe extern "C" fn rtTriangleMesh(
 
     let ctm = transform::get();
     let mut os = OBJECTSTATE.lock().unwrap();
-    let cutout = os.cutout;
-    let cutoutparams = os.cutoutparams.clone();
+    let cutout = Cutout {
+        cutout: os.cutout,
+        cutoutparams: os.cutoutparams.clone(),
+    };
     let material = Arc::new(os.last_material().clone());
 
-    if !os
-        .world
-        .mesh_instance(hash, ctm, cutout, cutoutparams.clone(), material.clone())
-    {
+    if !os.world.mesh_instance(hash, ctm, &cutout, material.clone()) {
         os.world.mesh_create(
             hash,
             ctm,
             cutout,
-            cutoutparams,
             material,
             Mesh::tricreate(
                 indexes,

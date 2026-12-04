@@ -43,7 +43,7 @@ impl Light for EnvironmentLight {
                 )),
                 f32::INFINITY,
                 *color,
-                warp::uniform_sphere_density_inv(),
+                warp::uniform_sphere_densityinv(),
             ),
             Self::Uniform { tex, scale } => {
                 let uv = Vec2::new(
@@ -52,14 +52,14 @@ impl Light for EnvironmentLight {
                 ); // wrap, clamp
                 let dir = warp::sample_uniform_sphere(uv);
 
-                let uv = Sphere::uv(dir);
+                let uv = Sphere::bc(dir);
                 let pix = imageops::sample_bilinear(tex, uv.0, uv.1).unwrap();
                 ray::LightRay::new(
                     wpos,
                     dir,
                     f32::INFINITY,
                     Vec3::from(pix.0) * *scale,
-                    warp::uniform_sphere_density_inv(),
+                    warp::uniform_sphere_densityinv(),
                 )
             }
             Self::Importance {
@@ -141,13 +141,13 @@ impl Light for EnvironmentLight {
         -1.
     }
 
-    fn density_inv(&self, _rpos: Vec3, dir: Vec3, _pos: Vec3, _norm: Vec3) -> f32 {
-        self.density_inv(dir)
+    fn densityinv(&self, _rpos: Vec3, dir: Vec3, _pos: Vec3, _norm: Vec3) -> f32 {
+        self.densityinv(dir)
     }
 }
 
 impl EnvironmentLight {
-    pub fn density_inv(&self, dir: Vec3) -> f32 {
+    pub fn densityinv(&self, dir: Vec3) -> f32 {
         match self {
             Self::Importance {
                 tex,
@@ -176,7 +176,7 @@ impl EnvironmentLight {
                 ((2. * core::f64::consts::PI * core::f64::consts::PI * sinv)
                     / (UNIFORM_PROB + (1. - UNIFORM_PROB) * pix_density)) as f32
             }
-            _ => warp::uniform_sphere_density_inv(),
+            _ => warp::uniform_sphere_densityinv(),
         }
     }
 

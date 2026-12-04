@@ -70,6 +70,16 @@ impl RtMaterial {
             emission: self.emission,
         }
     }
+
+    #[inline]
+    pub const fn emits(&self) -> bool {
+        self.emission.x > 0. || self.emission.y > 0. || self.emission.z > 0.
+    }
+
+    #[inline]
+    pub const fn specs(&self) -> bool {
+        self.specular.x > 0. || self.specular.y > 0. || self.specular.z > 0.
+    }
 }
 
 impl Default for RtMaterial {

@@ -1,14 +1,13 @@
 #![cfg(feature = "bvh")]
 
 use core::num::NonZeroU32;
-use rayon::iter::{IntoParallelRefMutIterator, ParallelIterator};
-use smallvec::SmallVec;
+use rayon::iter::{IndexedParallelIterator, IntoParallelRefMutIterator, ParallelIterator};
 use std::sync::LazyLock;
 use ultraviolet::Vec3;
 use wide::{CmpGe, CmpLe, f32x4};
 
-use super::{Primitive, ray};
-use crate::{engine::wider, options::OPTIONS};
+use super::{HitContext, Primitive, ray, wider};
+use crate::options::OPTIONS;
 
 const LEAF_SIZE: usize = 4;
 const BOX_PAD: f32 = 1.0 + 4.0 * f32::EPSILON;
@@ -16,12 +15,13 @@ const NUM_BINS: usize = 16;
 static SAH: LazyLock<bool> = LazyLock::new(|| OPTIONS.read().unwrap().bvh == "sah");
 
 pub(super) struct BVH<P: Primitive> {
+    id: u32,
     pub primitives: Box<[P]>,
     nodes: Vec<Node>,
 }
 
 impl<P: Primitive + Send> BVH<P> {
-    pub fn create(mut primitives: Box<[P]>) -> Self {
+    pub fn create(id: u32, mut primitives: Box<[P]>) -> Self {
         let len = primitives.len();
         let mut nodes = Vec::with_capacity(len.saturating_mul(2));
         if !primitives.is_empty() {
@@ -31,7 +31,15 @@ impl<P: Primitive + Send> BVH<P> {
                 .collect();
             Self::build(&mut primitives, &mut prim_geom, &mut nodes, 0, len);
         }
-        Self { primitives, nodes }
+        primitives
+            .par_iter_mut()
+            .enumerate()
+            .for_each(|(id, p)| p.id(id as _));
+        Self {
+            id,
+            primitives,
+            nodes,
+        }
     }
 
     fn build(
@@ -83,6 +91,11 @@ impl<P: Primitive + Send> BVH<P> {
 
 impl<P: Primitive> Primitive for BVH<P> {
     #[inline]
+    fn id(&mut self, id: u32) {
+        self.id = id;
+    }
+
+    #[inline]
     fn bounds(&self) -> (Vec3, Vec3) {
         self.nodes.first().map_or(
             (Vec3::broadcast(f32::NAN), Vec3::broadcast(f32::NAN)),
@@ -102,7 +115,7 @@ impl<P: Primitive> Primitive for BVH<P> {
             return;
         }
 
-        let mut stack: SmallVec<[u32; 64]> = SmallVec::from_slice(&[0]);
+        let mut stack = smallvec::SmallVec::<[u32; 64]>::from_slice(&[0]);
         while let Some(idx) = stack.pop() {
             let node = &self.nodes[idx as usize];
             if !node.bounds.intersect(ray) {
@@ -131,7 +144,7 @@ impl<P: Primitive> Primitive for BVH<P> {
             return;
         }
 
-        let mut stack: SmallVec<[u32; 64]> = SmallVec::from_slice(&[0]);
+        let mut stack = smallvec::SmallVec::<[u32; 64]>::from_slice(&[0]);
         while let Some(idx) = stack.pop() {
             let node = &self.nodes[idx as usize];
             let ixt = node.bounds.intersectx4(rays);
@@ -156,6 +169,26 @@ impl<P: Primitive> Primitive for BVH<P> {
                 }
             }
         }
+    }
+
+    fn context(&self, dir: Vec3, &(mut hit): &ray::Hit) -> HitContext {
+        let prim = hit.prim as usize;
+        hit.prim = hit.tri;
+        hit.tri = u32::MAX;
+        self.primitives[prim].context(dir, &hit)
+    }
+}
+
+impl<P: Primitive + super::Light> BVH<P> {
+    pub fn light_densityinv(
+        &self,
+        prim: u32,
+        rpos: Vec3,
+        rdir: Vec3,
+        pos: Vec3,
+        norm: Vec3,
+    ) -> f32 {
+        self.primitives[prim as usize].densityinv(rpos, rdir, pos, norm)
     }
 }
 

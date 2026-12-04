@@ -45,19 +45,21 @@ impl Integrator for Whitted {
 
         let mut contribs = [Vec3::zero(); 4];
         let wghs: [Vec3; 4] = wghs.into();
-        let hits: [ray::Hit; 4] = hits.into();
-        for (i, mut hit) in hits.into_iter().enumerate() {
+        let rwdir: [_; 4] = rwdir.into();
+        let hits: [_; 4] = hits.into();
+        for (i, hit) in hits.into_iter().enumerate() {
             let wgh = wghs[i];
 
             if wgh.component_max() <= 0. {
                 continue;
             }
             if hit.t.is_nan() {
-                contribs[i] = wgh * world.sample_environment(hit.wdir);
+                contribs[i] = wgh * world.sample_environment(rwdir[i]);
                 continue;
             }
 
             // Shade
+            let mut hit = world.context(rwdir[i], &hit);
             hit.norm = wider::copysign(hit.norm, -hit.wdir);
             let (norm, matr) = hit.shade(depth);
             hit.norm = wider::copysign(norm.normalized(), -hit.wdir); // write back shader norms

@@ -21,7 +21,7 @@ pub(super) trait Integrator: Sync + Send {
 
     /// Returns:
     ///  - contribs: weighted color
-    ///  - children: [(weight, pos, dir, prev_density_inv)]
+    ///  - children: [(weight, pos, dir, prev_densityinv)]
     fn integrate(
         &self,
         world: &super::world::World,

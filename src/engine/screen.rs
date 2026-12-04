@@ -1,6 +1,6 @@
 use core::ops::Range;
 use rayon::iter::{
-    IntoParallelIterator, IntoParallelRefMutIterator, ParallelBridge, ParallelIterator,
+    IntoParallelRefMutIterator, ParallelBridge, ParallelDrainRange, ParallelIterator,
 };
 use std::sync::Mutex;
 use ultraviolet::{Vec3, Vec3x4};
@@ -171,8 +171,8 @@ impl Screen {
 
         // Run Integrator
         let dst_est = src.len() * 2;
-        let outputs = core::mem::take(src)
-            .into_par_iter()
+        let outputs = src
+            .par_drain(..)
             .map(|(idxs, wghs, rays, spls)| {
                 let (contribs, children) = integrator.integrate(
                     &world,
@@ -202,24 +202,24 @@ impl Screen {
                 if last_pass {
                     continue;
                 }
-                for (idx, spl, (wgh, pos, dir, prev_density_inv)) in children {
-                    if childaccum.push(idx, wgh, pos, dir, prev_density_inv, spl) {
-                        let (idxs, wghs, poss, dirs, prev_density_inv, spls) = childaccum.pop();
+                for (idx, spl, (wgh, pos, dir, prev_densityinv)) in children {
+                    if childaccum.push(idx, wgh, pos, dir, prev_densityinv, spl) {
+                        let (idxs, wghs, poss, dirs, prev_densityinv, spls) = childaccum.pop();
                         dst.push((
                             idxs,
                             wghs.into(),
-                            ray::Rayx4::new(poss.into(), dirs.into(), prev_density_inv.into()),
+                            ray::Rayx4::new(poss.into(), dirs.into(), prev_densityinv.into()),
                             spls,
                         ));
                     }
                 }
             }
         }
-        if let Some((idxs, wghs, poss, dirs, prev_density_inv, spls)) = childaccum.flush() {
+        if let Some((idxs, wghs, poss, dirs, prev_densityinv, spls)) = childaccum.flush() {
             dst.push((
                 idxs,
                 wghs.into(),
-                ray::Rayx4::new(poss.into(), dirs.into(), prev_density_inv.into()),
+                ray::Rayx4::new(poss.into(), dirs.into(), prev_densityinv.into()),
                 spls,
             ));
         }
@@ -278,4 +278,4 @@ impl Screen {
     }
 }
 
-wider::make_accum4!(ChildAccum; wgh: Vec3, pos: Vec3, dir: Vec3, prev_density_inv: f32, spl: u64);
+wider::make_accum4!(ChildAccum; wgh: Vec3, pos: Vec3, dir: Vec3, prev_densityinv: f32, spl: u64);

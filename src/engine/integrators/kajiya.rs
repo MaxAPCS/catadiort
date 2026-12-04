@@ -57,9 +57,10 @@ impl Integrator for Kajiya {
         [smallvec::SmallVec<[(Vec3, Vec3, Vec3, f32); 2]>; 4],
     ) {
         let mut children = [const { smallvec::SmallVec::new_const() }; 4];
+        let rwpos = rays.pos;
         let rwdir = rays.dir;
-        let rdensityinv = rays.prev_density_inv;
-        let lights = world.num_lights() as f32;
+        let rdensityinv = rays.prev_densityinv;
+        let lights = world.num_lights(1) as f32;
         let Some(hits) = rays.get() else {
             let wmis = if self.samplestrategy.onlybsdf() {
                 f32x4::ONE
@@ -69,7 +70,7 @@ impl Integrator for Kajiya {
                     if self.samplestrategy.dobsdf() {
                         let envdensityinv = world.environmentlight.as_ref().map_or_default(|l| {
                             let rwdir: [_; 4] = rwdir.into();
-                            f32x4::from(rwdir.map(|rwdir| l.density_inv(rwdir)))
+                            f32x4::from(rwdir.map(|rwdir| l.densityinv(rwdir)))
                         });
                         Self::power_heuristicx4(envdensityinv * lights, rdensityinv)
                     } else {
@@ -90,9 +91,11 @@ impl Integrator for Kajiya {
 
         let mut contribs = [Vec3::zero(); 4];
         let wghs: [_; 4] = wghs.into();
+        let rwpos: [_; 4] = rwpos.into();
+        let rwdir: [_; 4] = rwdir.into();
         let rdensityinv = rdensityinv.as_array_ref();
         let hits: [_; 4] = hits.into();
-        for (i, mut hit) in hits.into_iter().enumerate() {
+        for (i, hit) in hits.into_iter().enumerate() {
             if hit.t.is_nan() {
                 // Compute Environment
                 let wmis = if self.samplestrategy.onlybsdf() || rdensityinv[i].is_nan() {
@@ -102,47 +105,52 @@ impl Integrator for Kajiya {
                     let envdensityinv = world
                         .environmentlight
                         .as_ref()
-                        .map_or_default(|l| l.density_inv(hit.wdir));
+                        .map_or_default(|l| l.densityinv(rwdir[i]));
                     Self::power_heuristic(envdensityinv * lights, rdensityinv[i])
                 } else {
                     0.
                 };
-                contribs[i] = wghs[i] * wmis * world.sample_environment(hit.wdir);
+                contribs[i] = wghs[i] * wmis * world.sample_environment(rwdir[i]);
                 continue;
             }
 
             // Shade
-            hit.norm = wider::copysign(hit.norm, -hit.wdir);
-            let (norm, matr) = hit.shade(depth);
+            let mut hitc = world.context(rwdir[i], &hit);
+            hitc.norm = wider::copysign(hitc.norm, -hitc.wdir);
+            let (norm, matr) = hitc.shade(depth);
 
-            // Normal Convention
-            // norm flip against wdir
-            hit.norm = wider::copysign(norm.normalized(), -hit.wdir);
-            // wnorm is against wdir? (to norm?)
-            let entering = hit.wnorm.dot(hit.wdir) <= 0.;
-            // wnorm flip against wdir (to norm)
-            let wnormf = wider::copysign(hit.wnorm, -hit.wdir);
-            // bsdf follows norm convention
-            let bsdf = bsdf::Bsdf::new(&matr, hit.norm, wnormf, hit.tang.0, entering);
+            let entering = hitc.wnorm.dot(hitc.wdir) <= 0.;
+            let bsdf = bsdf::Bsdf::new(
+                &matr,
+                // norm flip against wdir
+                wider::copysign(norm.normalized(), -hitc.wdir),
+                // wnorm flip against wdir (to norm)
+                wider::copysign(hitc.wnorm, -hitc.wdir),
+                hitc.wtang.0,
+                entering,
+            );
 
             // Sample RNG
             let mut spl = spls[i].lock().unwrap();
             let lightidx = spl.next1();
             let lightuv = spl.next2();
-            let bsdfsample = bsdf.sample(-hit.wdir, spl.next1(), spl.next2());
+            let bsdfsample = bsdf.sample(-hitc.wdir, spl.next1(), spl.next2());
             let roulette = spl.next1();
             core::mem::drop(spl);
 
             if self.samplestrategy.dobsdf() || rdensityinv[i].is_nan() {
                 // Compute Emission
                 if entering && matr.emits() {
-                    // let wmis = if !islight || rdensityinv[i].is_nan() {
-                    //     // the emission belongs to no light in the list or a delta lobe made the current ray
-                    //     1.
-                    // } else {
-                    //     Self::power_heuristic(lights * hit.p.density_inv(), rdensityinv[i])
-                    // };
-                    // contribs[i] += wghs[i] * matr.emission
+                    let lightdensityinv = world.light_densityinv(
+                        hit.prim, hit.tri, rwpos[i], rwdir[i], hitc.wpos, hitc.wnorm,
+                    );
+                    let wmis = if lightdensityinv.is_nan() || rdensityinv[i].is_nan() {
+                        // the emission belongs to no light in the list or a delta lobe made the current ray
+                        1.
+                    } else {
+                        Self::power_heuristic(lights * lightdensityinv, rdensityinv[i])
+                    };
+                    contribs[i] += wghs[i] * wmis * matr.emission
                 }
             }
 
@@ -150,11 +158,11 @@ impl Integrator for Kajiya {
                 // Sample Lights
                 if bsdf.has_non_delta() {
                     'light: {
-                        let mut nr = world.brightray(&hit.wpos, lightidx, lightuv);
+                        let mut nr = world.brightray(&hitc.wpos, lightidx, lightuv);
                         if nr.occluded() {
                             break 'light;
                         }
-                        let bsdfthru = bsdf.eval(-hit.wdir, nr.dir);
+                        let bsdfthru = bsdf.eval(-hitc.wdir, nr.dir);
                         if bsdfthru == Vec3::zero() {
                             break 'light;
                         }
@@ -166,12 +174,12 @@ impl Integrator for Kajiya {
                             // A delta lobe made the current ray or The light sample is of a delta light
                             1.
                         } else {
-                            let bsdfdensityinv = bsdf.pdf(-hit.wdir, nr.dir).recip();
+                            let bsdfdensityinv = bsdf.pdf(-hitc.wdir, nr.dir).recip();
                             Self::power_heuristic(bsdfdensityinv, nr.densityinv)
                         };
 
                         let lpos = nr.pos + nr.dir * nr.max_t;
-                        nr.pos += wider::copysign(hit.wnorm, nr.dir) * RECAST_EPSILON;
+                        nr.pos += wider::copysign(hitc.wnorm, nr.dir) * RECAST_EPSILON;
                         if nr.max_t.is_finite() {
                             let ldir = lpos - nr.pos;
                             let ldst = ldir.mag();
@@ -188,8 +196,8 @@ impl Integrator for Kajiya {
 
             // Sample BSDF
             if let Some(bsdfsample) = bsdfsample {
-                let density_inv = bsdfsample.pdf.recip();
-                let mut twgh = wghs[i] * bsdfsample.f * bsdfsample.wi.dot(norm).abs() * density_inv;
+                let densityinv = bsdfsample.pdf.recip();
+                let mut twgh = wghs[i] * bsdfsample.f * bsdfsample.wi.dot(norm).abs() * densityinv;
                 if twgh.component_max() > 0. {
                     // Russian Roulette (you won't get bored!)
                     if depth < 2 || {
@@ -199,12 +207,12 @@ impl Integrator for Kajiya {
                     } {
                         children[i].push((
                             twgh,
-                            hit.wpos + wider::copysign(hit.wnorm, bsdfsample.wi) * RECAST_EPSILON,
+                            hitc.wpos + wider::copysign(hitc.wnorm, bsdfsample.wi) * RECAST_EPSILON,
                             bsdfsample.wi,
                             if bsdfsample.delta {
                                 f32::NAN
                             } else {
-                                density_inv
+                                densityinv
                             },
                         ));
                     }

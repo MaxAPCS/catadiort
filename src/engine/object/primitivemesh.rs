@@ -1,26 +1,27 @@
-use rayon::iter::{IntoParallelIterator, ParallelIterator};
+#[cfg(not(feature = "bvh"))]
+use rayon::iter::IntoParallelRefIterator;
+use rayon::iter::{IndexedParallelIterator, IntoParallelIterator, ParallelIterator};
 use std::sync::Arc;
-use ultraviolet::{Mat4, Vec2, Vec2x4, Vec3, Vec3x4};
-use wide::{CmpGe, CmpLe, f32x4, f64x4};
+use ultraviolet::{Mat4, Vec2, Vec3, Vec3x4};
+use wide::{CmpGe, CmpLe, f32x4, f64x4, u32x4};
 
 use super::Primitive;
-use crate::api::{RtCutoutFn, RtShadeContext};
 #[cfg(feature = "bvh")]
 use crate::engine::bvh::BVH;
-use crate::engine::{Material, ray, wider};
+use crate::engine::{Cutout, HitContext, Material, ray, wider};
 
 pub struct Mesh {
+    id: u32,
+    pub oid: u32,
+    cutout: Cutout,
+    material: Arc<Material>,
+
     /// World to Object Transform
     wotrans: Mat4,
+    /// Object to World Transform
+    owtrans: Mat4,
     /// Dual of Object to World Transform
     owtrans_dual: Mat4,
-
-    /// Cutout Shader Reference
-    cutout: RtCutoutFn,
-    cutoutparams: Option<Arc<[u8]>>,
-
-    /// Material Properties
-    material: Arc<Material>,
 
     #[cfg(not(feature = "bvh"))]
     tris: Arc<[Tri]>,
@@ -29,11 +30,10 @@ pub struct Mesh {
 }
 
 pub(crate) struct MeshReference {
-    pub owtrans: Mat4,
-
-    pub cutout: RtCutoutFn,
-    pub cutoutparams: Option<Arc<[u8]>>,
+    pub cutout: Cutout,
     pub material: Arc<Material>,
+
+    pub owtrans: Mat4,
 
     pub triref: usize,
 }
@@ -54,6 +54,11 @@ macro_rules! make_corners {
 }
 
 impl Primitive for Mesh {
+    #[inline]
+    fn id(&mut self, id: u32) {
+        self.id = id;
+    }
+
     fn bounds(&self) -> (Vec3, Vec3) {
         #[cfg(not(feature = "bvh"))]
         let (min, max) = self
@@ -128,16 +133,11 @@ impl Primitive for Mesh {
             self.tris.obstruct(&mut oray, depth);
         }
         for mut hit in oray.hits {
-            hit.opos = hit.wpos;
-            hit.wpos = ray.pos + ray.dir * hit.t;
-            hit.wdir = ray.dir;
-            hit.wnorm = self.owtrans_dual.transform_vec3(hit.wnorm).normalized();
-            hit.norm = self.owtrans_dual.transform_vec3(hit.norm).normalized();
-            hit.material = Some(self.material.clone());
-            if !self.cutout(&hit, depth) {
-                continue;
+            hit.prim = hit.tri;
+            hit.tri = u32::MAX;
+            if self.cutout.cutout(&self.context(oray.dir, &hit), depth) {
+                ray.hit(&self.material);
             }
-            ray.hit(&self.material);
         }
     }
 
@@ -153,85 +153,48 @@ impl Primitive for Mesh {
         {
             self.tris.intersect(&mut oray, depth);
         }
-        for mut hit in oray.hits {
-            hit.opos = hit.wpos;
-            hit.wpos = ray.pos + ray.dir * hit.t;
-            hit.wdir = ray.dir;
-            hit.wnorm = wider::transform_vecx4(&self.owtrans_dual, hit.wnorm).normalized();
-            hit.norm = wider::transform_vecx4(&self.owtrans_dual, hit.norm).normalized();
-            hit.tang.0 = wider::transform_vecx4(&self.owtrans_dual, hit.tang.0);
-            hit.tang.1 = wider::transform_vecx4(&self.owtrans_dual, hit.tang.1);
-            hit.material = core::array::from_fn(|_| Some(self.material.clone()));
-            hit.t = f32x4::blend(self.cutoutx4(&hit, depth), hit.t, wider::f32x4_NAN);
-            if hit.t.is_nan().all() {
-                continue;
+        for hit in oray.hits {
+            let mut hits: [_; 4] = hit.into();
+            let dirs: [_; 4] = oray.dir.into();
+            let mut present = false;
+            for i in 0..4 {
+                hits[i].prim = hits[i].tri;
+                hits[i].tri = u32::MAX;
+                if !self.cutout.cutout(&self.context(dirs[i], &hits[i]), depth) {
+                    hits[i].t = f32::NAN
+                } else {
+                    present = true;
+                }
+                hits[i].tri = hits[i].prim;
+                hits[i].prim = self.id;
             }
-            ray.hit(hit);
-        }
-    }
-}
-
-// Primitive Helper Functions
-impl Mesh {
-    #[inline]
-    fn cutout(&self, hit: &ray::Hit, depth: u16) -> bool {
-        let Some(cutout) = self.cutout else {
-            return true;
-        };
-        let mut ctx = RtShadeContext::new(
-            &self.cutoutparams,
-            hit.wpos,
-            hit.wdir,
-            hit.wnorm,
-            hit.t,
-            hit.opos,
-            hit.norm,
-            hit.tang,
-            hit.uv,
-            depth,
-            self.material.prop,
-        );
-        (unsafe { cutout(&mut ctx) } != 0)
-    }
-
-    #[inline]
-    fn cutoutx4(&self, hit: &ray::Hitx4, depth: u16) -> f32x4 {
-        let Some(cutout) = self.cutout else {
-            return !f32x4::ZERO;
-        };
-
-        let opos: [Vec3; 4] = hit.opos.into();
-        let wpos: [Vec3; 4] = hit.wpos.into();
-        let wdir: [Vec3; 4] = hit.wdir.into();
-        let wnorm: [Vec3; 4] = hit.wnorm.into();
-        let t = hit.t.as_array_ref();
-        let norm: [Vec3; 4] = hit.norm.into();
-        let (ut, vt): ([_; 4], [_; 4]) = (hit.tang.0.into(), hit.tang.1.into());
-        let (u, v) = (hit.uv.0.as_array_ref(), hit.uv.1.as_array_ref());
-
-        let mut out = [u32::MAX; 4];
-        for i in 0..4 {
-            if t[i].is_nan() {
-                continue;
-            }
-            let mut ctx = RtShadeContext::new(
-                &self.cutoutparams,
-                wpos[i],
-                wdir[i],
-                wnorm[i],
-                t[i],
-                opos[i],
-                norm[i],
-                (ut[i], vt[i]),
-                (u[i], v[i]),
-                depth,
-                self.material.prop,
-            );
-            if unsafe { cutout(&mut ctx) } == 0 {
-                out[i] = 0
+            if present {
+                ray.hit(hits.into());
             }
         }
-        bytemuck::cast(out)
+    }
+
+    fn context(&self, dir: Vec3, hit: &ray::Hit) -> HitContext {
+        #[cfg(not(feature = "bvh"))]
+        let hitcontext =
+            self.tris[hit.prim as usize].context(self.wotrans.transform_vec3(dir), hit);
+        #[cfg(feature = "bvh")]
+        let hitcontext = self.tris.context(self.wotrans.transform_vec3(dir), hit);
+        HitContext {
+            wpos: self.owtrans.transform_point3(hitcontext.opos),
+            wdir: dir,
+            wnorm: self.owtrans_dual.transform_vec3(hitcontext.wnorm),
+            opos: hitcontext.opos,
+            t: hitcontext.t,
+            uv: hitcontext.uv,
+            norm: self.owtrans_dual.transform_vec3(hitcontext.norm),
+            wtang: (
+                self.owtrans_dual.transform_vec3(hitcontext.wtang.0),
+                self.owtrans_dual.transform_vec3(hitcontext.wtang.1),
+            ),
+            color: hitcontext.color,
+            material: self.material.clone(),
+        }
     }
 }
 
@@ -250,7 +213,8 @@ impl Mesh {
         });
         indexes
             .into_par_iter()
-            .map(move |idxs| {
+            .enumerate()
+            .map(move |(id, idxs)| {
                 let o0 = positions[idxs[0] as usize];
                 let o1 = positions[idxs[1] as usize];
                 let o2 = positions[idxs[2] as usize];
@@ -259,6 +223,7 @@ impl Mesh {
                 let onorm = Vec3::cross(&e1, e2).normalized();
                 let idxs = idxs.map(|idx| idx as _);
                 Tri {
+                    id: id as _,
                     o: o0,
                     e1,
                     e2,
@@ -283,8 +248,8 @@ impl Mesh {
             .fold(
                 || (Vec3::zero(), 0.),
                 |(numer, denom), tri| {
-                    let area = tri.operp().mag();
-                    (numer + tri.centroid() * area, denom + area)
+                    let area2 = tri.oarea2();
+                    (numer + tri.centroid() * area2, denom + area2)
                 },
             )
             .reduce(|| (Vec3::zero(), 0.), |a, b| (a.0 + b.0, a.1 + b.1));
@@ -293,18 +258,21 @@ impl Mesh {
 
     #[inline]
     pub(in crate::engine) fn create(
+        id: u32,
         meshref: MeshReference,
         #[cfg(not(feature = "bvh"))] tris: Arc<[Tri]>,
         #[cfg(feature = "bvh")] tris: Arc<BVH<Tri>>,
     ) -> Self {
         let wotrans = meshref.owtrans.inversed();
         Self {
-            wotrans,
-            owtrans_dual: wotrans.transposed(),
-
+            id,
+            oid: id,
             cutout: meshref.cutout,
-            cutoutparams: meshref.cutoutparams,
             material: meshref.material,
+
+            wotrans,
+            owtrans: meshref.owtrans,
+            owtrans_dual: wotrans.transposed(),
 
             tris,
         }
@@ -313,11 +281,13 @@ impl Mesh {
 
 #[derive(Clone)]
 pub(crate) struct Tri {
+    id: u32,
+
     o: Vec3,
     e1: Vec3,
     e2: Vec3,
     pub onorm: Vec3,
-    pub otang: (Vec3, Vec3),
+    otang: (Vec3, Vec3),
 
     idxs: [usize; 3],
     details: Arc<TriData>,
@@ -330,6 +300,11 @@ struct TriData {
 }
 
 impl Primitive for Tri {
+    #[inline]
+    fn id(&mut self, id: u32) {
+        self.id = id;
+    }
+
     #[inline]
     fn bounds(&self) -> (Vec3, Vec3) {
         self.oposs().iter().fold(
@@ -378,8 +353,14 @@ impl Primitive for Tri {
         if t <= 0. || t >= ray.max_t {
             return;
         }
+
         // Slow Path: pre-cutout
-        ray.hits.push(self.hit(ray.pos, ray.dir, t, (u, v)))
+        ray.hits.push(ray::Hit {
+            t,
+            uv: (u, v),
+            prim: u32::MAX,
+            tri: self.id,
+        })
     }
 
     fn intersect(&self, ray: &mut ray::Rayx4, _: u16) {
@@ -417,51 +398,49 @@ impl Primitive for Tri {
             return;
         }
 
-        let uv = (wider::cast_f32(u), wider::cast_f32(v));
-        let onorm = Vec3x4::splat(self.onorm);
         // Slow Path: pre-cutout
         ray.hits.push(ray::Hitx4 {
-            opos: Vec3x4::broadcast(wider::f32x4_NAN),
-            wpos: wider::cast_s(rwpos + rwdir * t),
-            wdir: ray.dir,
-            wnorm: onorm,
             t: f32x4::blend(wider::cast_m32(m), wider::cast_f32(t), wider::f32x4_NAN),
-            norm: self.normx4(uv).unwrap_or(onorm),
-            tang: (Vec3x4::splat(self.otang.0), Vec3x4::splat(self.otang.1)),
-            uv: self.uvx4(uv),
-            color: self
-                .colorx4(uv)
-                .unwrap_or(Vec3x4::broadcast(wider::f32x4_NAN)),
-            material: [const { None }; 4],
+            uv: (wider::cast_f32(u), wider::cast_f32(v)),
+            prim: u32x4::MAX,
+            tri: u32x4::splat(self.id),
         })
+    }
+
+    fn context(&self, dir: Vec3, hit: &ray::Hit) -> HitContext {
+        let bc = hit.uv;
+        HitContext {
+            wpos: Vec3::broadcast(f32::NAN),
+            wdir: dir,
+            wnorm: self.onorm,
+            opos: self.opos(hit.uv),
+            t: hit.t,
+            uv: self.uvs().map_or(bc, |uvs| {
+                trilerp(bc, uvs.map(|[u, v]| Vec2::new(u, v))).into()
+            }),
+            norm: self
+                .norms()
+                .map(|normals| trilerp(bc, normals).normalized())
+                .unwrap_or(self.onorm),
+            wtang: self.otang,
+            color: self
+                .colors()
+                .map(|colors| trilerp(bc, colors))
+                .unwrap_or(Vec3::broadcast(f32::NAN)),
+            material: Arc::new(Material::default()),
+        }
     }
 }
 
 impl Tri {
-    #[inline]
-    pub(super) fn hit(&self, pos: Vec3, dir: Vec3, t: f32, bc: (f32, f32)) -> ray::Hit {
-        ray::Hit {
-            opos: Vec3::broadcast(f32::NAN),
-            wpos: pos + dir * t,
-            wdir: dir,
-            wnorm: self.onorm,
-            t,
-            norm: self.norm(bc).unwrap_or(self.onorm),
-            tang: self.otang,
-            uv: self.uv(bc),
-            color: self.color(bc).unwrap_or(Vec3::broadcast(f32::NAN)),
-            material: None,
-        }
-    }
-
     #[inline]
     pub(super) fn oposs(&self) -> [Vec3; 3] {
         [self.o, self.o + self.e1, self.o + self.e2]
     }
 
     #[inline]
-    pub(super) fn opos(&self, bc: Vec3) -> Vec3 {
-        self.o + self.e1 * bc.y + self.e2 * bc.z
+    pub(super) fn opos(&self, bc: (f32, f32)) -> Vec3 {
+        self.o + bc.0 * self.e1 + bc.1 * self.e2
     }
 
     #[inline]
@@ -473,37 +452,11 @@ impl Tri {
     }
 
     #[inline]
-    fn norm(&self, bc: (f32, f32)) -> Option<Vec3> {
-        self.norms()
-            .map(|normals| trilerp(bc, normals).normalized())
-    }
-
-    #[inline]
-    fn normx4(&self, bc: (f32x4, f32x4)) -> Option<Vec3x4> {
-        self.norms()
-            .map(|normals| trilerp(bc, normals.map(Vec3x4::splat)).normalized())
-    }
-
-    #[inline]
     fn uvs(&self) -> Option<[[f32; 2]; 3]> {
         self.details
             .uvs
             .as_ref()
             .map(|uvs| self.idxs.map(|idx| uvs[idx]))
-    }
-
-    #[inline]
-    fn uv(&self, bc: (f32, f32)) -> (f32, f32) {
-        self.uvs().map_or(bc, |uvs| {
-            trilerp(bc, uvs.map(|[u, v]| Vec2::new(u, v))).into()
-        })
-    }
-
-    #[inline]
-    fn uvx4(&self, bc: (f32x4, f32x4)) -> (f32x4, f32x4) {
-        self.uvs().map_or(bc, |uvs| {
-            trilerp(bc, uvs.map(|[u, v]| Vec2x4::new_splat(u, v))).into()
-        })
     }
 
     #[inline]
@@ -514,15 +467,10 @@ impl Tri {
             .map(|colors| self.idxs.map(|idx| colors[idx]))
     }
 
+    #[cfg(not(feature = "bvh"))]
     #[inline]
-    fn color(&self, bc: (f32, f32)) -> Option<Vec3> {
-        self.colors().map(|colors| trilerp(bc, colors))
-    }
-
-    #[inline]
-    fn colorx4(&self, bc: (f32x4, f32x4)) -> Option<Vec3x4> {
-        self.colors()
-            .map(|colors| trilerp(bc, colors.map(Vec3x4::splat)))
+    fn oarea2(&self) -> f32 {
+        Vec3::cross(&self.e1, self.e2).mag()
     }
 
     /// The tangents of the triangle (p0, p1, p2), its vertices in world space
@@ -567,3 +515,41 @@ where
 {
     values[0] + b * (values[1] - values[0]) + c * (values[2] - values[0])
 }
+
+/*
+   fn contextx4(&self, dir: Vec3x4, hit: &ray::Hitx4) -> [HitContext; 4] {
+       let bc = hit.uv;
+       let opos =
+           Vec3x4::splat(self.o) + bc.0 * Vec3x4::splat(self.e1) + bc.1 * Vec3x4::splat(self.e2);
+       let uv = self.uvs().map_or(bc, |uvs| {
+           trilerp(bc, uvs.map(|[u, v]| Vec2x4::new_splat(u, v))).into()
+       });
+       let norm = self
+           .norms()
+           .map(|normals| trilerp(bc, normals.map(Vec3x4::splat)).normalized())
+           .unwrap_or(Vec3x4::splat(self.onorm));
+       let color = self
+           .colors()
+           .map(|colors| trilerp(bc, colors.map(Vec3x4::splat)))
+           .unwrap_or(Vec3x4::broadcast(wider::f32x4_NAN));
+
+       let opos: [_; 4] = opos.into();
+       let dir: [_; 4] = dir.into();
+       let t = hit.t.as_array_ref();
+       let (u, v) = (uv.0.as_array_ref(), uv.1.as_array_ref());
+       let norm: [_; 4] = norm.into();
+       let color: [_; 4] = color.into();
+       core::array::from_fn(|i| HitContext {
+           wpos: Vec3::broadcast(f32::NAN),
+           wdir: dir[i],
+           wnorm: self.onorm,
+           opos: opos[i],
+           t: t[i],
+           uv: (u[i], v[i]),
+           norm: norm[i],
+           wtang: self.otang,
+           color: color[i],
+           material: Arc::new(Material::default()),
+       })
+   }
+*/

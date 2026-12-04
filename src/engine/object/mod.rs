@@ -18,11 +18,15 @@ pub(crate) use primitivemesh::*;
 pub(crate) use primitivesphere::*;
 
 pub(super) trait Primitive {
+    #[allow(dead_code)] // for BVH
+    fn id(&mut self, id: u32);
+    #[allow(dead_code)] // for BVH
     fn bounds(&self) -> (Vec3, Vec3);
     fn centroid(&self) -> Vec3;
 
     fn obstruct(&self, ray: &mut super::ray::LightRay, depth: u16);
     fn intersect(&self, rays: &mut super::ray::Rayx4, depth: u16);
+    fn context(&self, dir: Vec3, hit: &super::ray::Hit) -> super::HitContext;
 }
 
 pub(super) trait Light {
@@ -34,8 +38,8 @@ pub(super) trait Light {
         1.
     }
 
-    fn density_inv(&self, rpos: Vec3, dir: Vec3, pos: Vec3, norm: Vec3) -> f32 {
-        let _ = (rpos, dir, pos, norm);
+    fn densityinv(&self, rpos: Vec3, rdir: Vec3, pos: Vec3, norm: Vec3) -> f32 {
+        let _ = (rpos, rdir, pos, norm);
         0.
     }
 }
