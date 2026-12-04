@@ -4,7 +4,6 @@ use rayon::iter::{
 };
 use std::sync::Mutex;
 use ultraviolet::{Vec3, Vec3x4};
-use wide::f32x4;
 
 use super::{integrators::Integrator, ray, wider, world};
 use crate::{engine::wider::Chunku32x4, utils::samplers::AnySampler};
@@ -15,6 +14,7 @@ type RayBuf = Vec<([u32; 4], Vec3x4, ray::Rayx4, [u64; 4])>;
 pub(crate) struct Screen {
     frame: Box<[Vec3]>,
     samplers: Vec<Mutex<AnySampler>>,
+    weight: f32,
 
     raysone: RayBuf,
     raystwo: RayBuf,
@@ -68,10 +68,6 @@ impl Screen {
         debug_assert!(hslice.end <= res.1);
         debug_assert!((res.0 * hslice.len() as u32 * res.2 * res.2) % 4 == 0);
         debug_assert_eq!(frame.len() as u32, res.0 * res.1);
-        #[cfg(feature = "gaussian_mix")]
-        let weights = wider::gaussian_weights(res.2 as _);
-        #[cfg(not(feature = "gaussian_mix"))]
-        let weights = Vec3x4::broadcast(f32x4::splat(((res.2 * res.2) as f32).recip()));
 
         let y0 = hslice.start;
         let spp = (res.2 * res.2) as _;
@@ -91,10 +87,7 @@ impl Screen {
             (
                 (
                     (y * res.0 + x).into(),
-                    #[cfg(feature = "gaussian_mix")]
-                    Vec3x4::broadcast(n.as_array_ref().map(|n| weights[n as usize]).into()),
-                    #[cfg(not(feature = "gaussian_mix"))]
-                    weights,
+                    Vec3x4::one(),
                     integrator.screenray(basis, res, x, y, n, spls.each_mut()),
                     (((y - y0) * res.0 + x).mul_widen(sppx4) + n.mul_widen(onex4)).into(),
                 ),
@@ -106,6 +99,7 @@ impl Screen {
         Self {
             frame,
             samplers: samplers.into_flattened(),
+            weight: ((res.2 * res.2) as f32).recip(),
             raysone,
             raystwo: Vec::new(),
         }
@@ -127,6 +121,7 @@ impl Screen {
                 integrator,
                 &mut self.frame,
                 &mut self.samplers,
+                self.weight,
                 &mut self.raysone,
                 &mut self.raystwo,
                 world,
@@ -140,6 +135,7 @@ impl Screen {
                 integrator,
                 &mut self.frame,
                 &mut self.samplers,
+                self.weight,
                 &mut self.raystwo,
                 &mut self.raysone,
                 world,
@@ -160,6 +156,7 @@ impl Screen {
         integrator: &I,
         frame: &mut [Vec3],
         samplers: &mut [Mutex<AnySampler>],
+        weight: f32,
         src: &mut RayBuf,
         dst: &mut RayBuf,
         world: &world::World,
@@ -200,7 +197,7 @@ impl Screen {
         for output in outputs {
             for ((idxs, contribs), children) in output {
                 for i in 0..4 {
-                    frame[idxs[i] as usize] += contribs[i];
+                    frame[idxs[i] as usize] += weight * contribs[i];
                 }
                 if last_pass {
                     continue;

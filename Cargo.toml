@@ -35,7 +35,6 @@ strip = true
 default = [ "bvh" ]
 bvh = []
 shadow_tint = []
-gaussian_mix = []
 aovraydir = []
 aovnormal = []
 aovalbedo = []
