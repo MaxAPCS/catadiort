@@ -234,24 +234,23 @@ impl Sphere {
 
         let mut out = [u32::MAX; 4];
         for i in 0..4 {
-            if t[i].is_nan() {
-                continue;
-            }
-            if !self.cutout.cutout(
-                &HitContext {
-                    wpos: wpos[i],
-                    wdir: wdir[i],
-                    wnorm: wnorm[i],
-                    t: t[i],
-                    opos: opos[i],
-                    norm: wnorm[i],
-                    wtang: (ut[i], vt[i]),
-                    uv: (u[i], v[i]),
-                    color: Vec3::broadcast(f32::NAN),
-                    material: self.material.clone(),
-                },
-                depth,
-            ) {
+            if t[i] >= 0.
+                && !self.cutout.cutout(
+                    &HitContext {
+                        wpos: wpos[i],
+                        wdir: wdir[i],
+                        wnorm: wnorm[i],
+                        t: t[i],
+                        opos: opos[i],
+                        norm: wnorm[i],
+                        wtang: (ut[i], vt[i]),
+                        uv: (u[i], v[i]),
+                        color: Vec3::broadcast(f32::NAN),
+                        material: self.material.clone(),
+                    },
+                    depth,
+                )
+            {
                 out[i] = 0
             }
         }

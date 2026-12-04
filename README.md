@@ -35,6 +35,9 @@ All bsdfs pass.
 [renders/bsdftest.txt](renders/bsdftest.txt)
 
 ### Writeup
+Kajiya, unlike Cook, operates on proper BRDFs, with the newfound capability of representing a range of refractions (frosted glass) instead of falling back to the whitted model. This can be seen in 
+Uniform color backgrounds were not lights in Cook, but are now in Kajiya, which manifests as a brighter scene on scenes like Dragon.
+
 I've realized that a lot of the challenge I've faced has been result of architectural differences I've made from the reference. The extra credit from the HW2 meant a massive amount of additional headache, and I've been working with it the entire time. HW4 has been better, especially considering how self-consistent it is (less branching logic, fewer edge cases) and well-covered the bsdftest is (errors easier to track) compared to HW3. I think the hardest thing has been simply searching for rogue sources of incorrect noise, which is extremely hard to determine.
 
 The light order has not been preserved (incompatible with my architecture).

@@ -1,3 +1,4 @@
+use core::sync::atomic::{AtomicI32, Ordering};
 use ultraviolet::Vec2;
 
 use crate::utils::hashing::*;
@@ -6,8 +7,11 @@ trait Sampler: Sync + Send {
     fn pixel(x: u32, y: u32, n: u32, spp: u16, seed: u64) -> Self
     where
         Self: Sized;
-    fn next1(&mut self) -> f32;
-    fn next2(&mut self) -> Vec2;
+    fn next1(&self) -> f32;
+    #[inline]
+    fn next2(&self) -> Vec2 {
+        Vec2::new(self.next1(), self.next1())
+    }
     #[allow(unused)]
     fn skip(&mut self, n: u64);
 }
@@ -43,7 +47,7 @@ impl AnySampler {
     }
 
     #[inline]
-    pub fn next1(&mut self) -> f32 {
+    pub fn next1(&self) -> f32 {
         match self {
             Self::Center(inner) => inner.next1(),
             Self::Independent(inner) => inner.next1(),
@@ -54,7 +58,7 @@ impl AnySampler {
     }
 
     #[inline]
-    pub fn next2(&mut self) -> Vec2 {
+    pub fn next2(&self) -> Vec2 {
         match self {
             Self::Center(inner) => inner.next2(),
             Self::Independent(inner) => inner.next2(),
@@ -93,12 +97,12 @@ impl Sampler for Center {
     }
 
     #[inline]
-    fn next1(&mut self) -> f32 {
+    fn next1(&self) -> f32 {
         0.5
     }
 
     #[inline]
-    fn next2(&mut self) -> Vec2 {
+    fn next2(&self) -> Vec2 {
         Vec2::broadcast(0.5)
     }
 
@@ -127,13 +131,8 @@ impl Sampler for Independent {
     }
 
     #[inline]
-    fn next1(&mut self) -> f32 {
+    fn next1(&self) -> f32 {
         self.rng.uniform()
-    }
-
-    #[inline]
-    fn next2(&mut self) -> Vec2 {
-        Vec2::new(self.rng.uniform(), self.rng.uniform())
     }
 
     #[inline]
@@ -146,10 +145,11 @@ pub struct Stratified {
     rng: Pcg32,
     seed: u64,
 
+    spp: u32,
     strata: (u16, u16),
     index: u32,
     hash: u64,
-    dimension: i32,
+    dimension: AtomicI32,
 }
 impl Sampler for Stratified {
     fn pixel(x: u32, y: u32, n: u32, spp: u16, seed: u64) -> Self
@@ -161,10 +161,11 @@ impl Sampler for Stratified {
             rng: Pcg32::new(),
             seed,
 
+            spp: spp as _,
             strata: (factor, (spp / factor)),
             index: n,
             hash: hash3(x as _, y as _, seed),
-            dimension: 0,
+            dimension: AtomicI32::new(0),
         };
         nself.rng.set_sequence(nself.hash, nself.seed);
         nself.rng.advance((n as u64).wrapping_mul(65536));
@@ -172,18 +173,14 @@ impl Sampler for Stratified {
     }
 
     #[inline]
-    fn next1(&mut self) -> f32 {
-        let key = low32(hash_dimension(self.hash, self.dimension));
-        let p = permutation_element(self.index, self.spp(), key) as f32;
-        self.dimension += 1;
-        ((self.rng.uniform() + p) / (self.spp() as f32)).min(ONE_MINUS_EPSILON)
+    fn next1(&self) -> f32 {
+        let p = self.dim(1);
+        ((self.rng.uniform() + p as f32) / (self.spp as f32)).min(ONE_MINUS_EPSILON)
     }
 
     #[inline]
-    fn next2(&mut self) -> Vec2 {
-        let key = low32(hash_dimension(self.hash, self.dimension));
-        let p = permutation_element(self.index, self.spp(), key);
-        self.dimension += 2;
+    fn next2(&self) -> Vec2 {
+        let p = self.dim(2);
         Vec2::new(
             ((p % self.strata.0 as u32) as f32 + self.rng.uniform()) / self.strata.0 as f32,
             ((p / self.strata.0 as u32) as f32 + self.rng.uniform()) / self.strata.1 as f32,
@@ -193,21 +190,24 @@ impl Sampler for Stratified {
 
     #[inline]
     fn skip(&mut self, n: u64) {
-        self.dimension += n as i32;
+        *self.dimension.get_mut() += n as i32;
         self.rng.advance(n);
     }
 }
 impl Stratified {
-    #[inline]
-    const fn spp(&self) -> u32 {
-        self.strata.0 as u32 * self.strata.1 as u32
+    fn dim(&self, dimensions: i32) -> u32 {
+        let key = low32(hash_dimension(
+            self.hash,
+            self.dimension.fetch_add(dimensions, Ordering::SeqCst),
+        ));
+        permutation_element(self.index, self.spp, key)
     }
 }
 
 pub struct Halton {
     index: u32,
     hash: u64,
-    dimension: i32,
+    dimension: AtomicI32,
 }
 impl Sampler for Halton {
     fn pixel(x: u32, y: u32, n: u32, _spp: u16, seed: u64) -> Self
@@ -217,46 +217,31 @@ impl Sampler for Halton {
         Self {
             index: n,
             hash: hash3(x as _, y as _, seed),
-            dimension: 0,
+            dimension: AtomicI32::new(0),
         }
     }
 
     #[inline]
-    fn next1(&mut self) -> f32 {
-        let dim = self.dim();
-        self.dimension += 1;
-        dim
-    }
-
-    #[inline]
-    fn next2(&mut self) -> Vec2 {
-        Vec2::new(self.next1(), self.next1())
+    fn next1(&self) -> f32 {
+        let dimension = self.dimension.fetch_add(1, Ordering::SeqCst);
+        let h = hash_dimension(self.hash, dimension);
+        if dimension == 0 {
+            fixed_to_float(owen_scramble(self.index.reverse_bits(), low32(h)))
+        } else {
+            owen_scrambled_radical_inverse(PRIME_TABLE[(dimension % 1024) as usize], self.index, h)
+        }
     }
 
     #[inline]
     fn skip(&mut self, n: u64) {
-        self.dimension += n as i32;
-    }
-}
-impl Halton {
-    fn dim(&self) -> f32 {
-        let h = hash_dimension(self.hash, self.dimension);
-        if self.dimension == 0 {
-            fixed_to_float(owen_scramble(self.index.reverse_bits(), low32(h)))
-        } else {
-            owen_scrambled_radical_inverse(
-                PRIME_TABLE[(self.dimension % 1024) as usize],
-                self.index,
-                h,
-            )
-        }
+        *self.dimension.get_mut() += n as i32;
     }
 }
 
 pub struct Sobol {
     index: u32,
     hash: u64,
-    dimension: i32,
+    dimension: AtomicI32,
 }
 impl Sampler for Sobol {
     fn pixel(x: u32, y: u32, n: u32, _spp: u16, seed: u64) -> Self
@@ -266,32 +251,31 @@ impl Sampler for Sobol {
         Self {
             index: n,
             hash: hash3(x as _, y as _, seed),
-            dimension: 0,
+            dimension: AtomicI32::new(0),
         }
     }
 
     #[inline]
-    fn next1(&mut self) -> f32 {
-        let dim = self.dim();
-        self.dimension += 1;
-        dim.x
+    fn next1(&self) -> f32 {
+        self.dim(1).x
     }
 
     #[inline]
-    fn next2(&mut self) -> Vec2 {
-        let dim = self.dim();
-        self.dimension += 2;
-        dim
+    fn next2(&self) -> Vec2 {
+        self.dim(2)
     }
 
     #[inline]
     fn skip(&mut self, n: u64) {
-        self.dimension += (n as i32) & !1;
+        *self.dimension.get_mut() += (n as i32) & !1;
     }
 }
 impl Sobol {
-    fn dim(&self) -> Vec2 {
-        let h = hash_dimension(self.hash, self.dimension);
+    fn dim(&self, dimensions: i32) -> Vec2 {
+        let h = hash_dimension(
+            self.hash,
+            self.dimension.fetch_add(dimensions, Ordering::SeqCst),
+        );
         let i = owen_scramble(self.index as _, low32(h));
         Vec2::new(
             fixed_to_float(owen_scramble(i.reverse_bits(), high32(h))),

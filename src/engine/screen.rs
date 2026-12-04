@@ -2,7 +2,6 @@ use core::ops::Range;
 use rayon::iter::{
     IntoParallelIterator, IntoParallelRefMutIterator, ParallelDrainRange, ParallelIterator,
 };
-use std::sync::Mutex;
 use ultraviolet::{Vec3, Vec3x4};
 
 use super::{integrators::Integrator, ray, wider, world};
@@ -13,7 +12,7 @@ type RayBuf = Vec<([u32; 4], Vec3x4, ray::Rayx4, [u64; 4])>;
 
 pub(crate) struct Screen {
     frame: Box<[Vec3]>,
-    samplers: Vec<Mutex<AnySampler>>,
+    samplers: Vec<AnySampler>,
     weight: f32,
 
     raysone: RayBuf,
@@ -98,7 +97,7 @@ impl Screen {
                         integrator.screenray(basis, res, x, y, n, spls.each_mut()),
                         (((y - y0) * res.0 + x).mul_widen(sppx4) + n.mul_widen(onex4)).into(),
                     ),
-                    spls.map(|spl| Mutex::new(spl)),
+                    spls,
                 )
             })
             .unzip();
@@ -127,7 +126,7 @@ impl Screen {
             Self::_pass(
                 integrator,
                 &mut self.frame,
-                &mut self.samplers,
+                &self.samplers,
                 self.weight,
                 &mut self.raysone,
                 &mut self.raystwo,
@@ -141,7 +140,7 @@ impl Screen {
             Self::_pass(
                 integrator,
                 &mut self.frame,
-                &mut self.samplers,
+                &self.samplers,
                 self.weight,
                 &mut self.raystwo,
                 &mut self.raysone,
@@ -162,7 +161,7 @@ impl Screen {
     fn _pass<I: Integrator>(
         integrator: &I,
         frame: &mut [Vec3],
-        samplers: &mut [Mutex<AnySampler>],
+        samplers: &[AnySampler],
         weight: f32,
         src: &mut RayBuf,
         dst: &mut RayBuf,

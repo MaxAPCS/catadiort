@@ -1,4 +1,3 @@
-use std::sync::Mutex;
 use ultraviolet::{Vec2x4, Vec3, Vec3x4};
 use wide::{CmpEq, f32x4};
 
@@ -49,7 +48,7 @@ impl Integrator for Kajiya {
         world: &World,
         wghs: Vec3x4,
         rays: ray::Rayx4,
-        spls: [&Mutex<samplers::AnySampler>; 4],
+        spls: [&samplers::AnySampler; 4],
         depth: u16,
     ) -> (
         [Vec3; 4],
@@ -147,13 +146,11 @@ impl Integrator for Kajiya {
             }
 
             // Sample RNG
-            let mut spl = spls[i].lock().unwrap();
-            let lightidx = spl.next1();
-            let lightuv = spl.next2();
-            let bsdfidx = spl.next1();
-            let bsdfuv = spl.next2();
-            let roulette = spl.next1();
-            core::mem::drop(spl);
+            let lightidx = spls[i].next1();
+            let lightuv = spls[i].next2();
+            let bsdfidx = spls[i].next1();
+            let bsdfuv = spls[i].next2();
+            let roulette = spls[i].next1();
 
             // Build BSDF
             let bsdf = bsdf::Bsdf::new(&matr, norm, wnorm, hitc.wtang.0, entering);

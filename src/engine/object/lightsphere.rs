@@ -36,6 +36,7 @@ impl Light for Sphere {
             };
             let [hit, ..]: [_; 4] = ray.hits.swap_remove(0).into();
             let t = hit.t;
+            debug_assert!(t >= 0.);
 
             let (_, matr) = self.context(wsdir, &hit).shade(1); // fixme use source depth + 1
 

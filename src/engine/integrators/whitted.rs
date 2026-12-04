@@ -31,7 +31,7 @@ impl Integrator for Whitted {
         world: &World,
         wghs: Vec3x4,
         rays: ray::Rayx4,
-        _spls: [&std::sync::Mutex<crate::utils::samplers::AnySampler>; 4],
+        _spls: [&crate::utils::samplers::AnySampler; 4],
         depth: u16,
     ) -> (
         [Vec3; 4],

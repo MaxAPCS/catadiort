@@ -158,12 +158,14 @@ impl Primitive for Mesh {
             let dirs: [_; 4] = oray.dir.into();
             let mut present = false;
             for i in 0..4 {
-                hits[i].prim = hits[i].tri;
-                hits[i].tri = u32::MAX;
-                if !self.cutout.cutout(&self.context(dirs[i], &hits[i]), depth) {
-                    hits[i].t = f32::NAN
-                } else {
-                    present = true;
+                if hits[i].t >= 0. {
+                    hits[i].prim = hits[i].tri;
+                    hits[i].tri = u32::MAX;
+                    if !self.cutout.cutout(&self.context(dirs[i], &hits[i]), depth) {
+                        hits[i].t = f32::NAN
+                    } else {
+                        present = true;
+                    }
                 }
                 hits[i].tri = hits[i].prim;
                 hits[i].prim = self.id;

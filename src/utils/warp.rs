@@ -205,7 +205,7 @@ pub mod test {
         let stdout = std::io::stdout();
         let mut out = BufWriter::with_capacity(1 << 16, stdout.lock());
         for i in 0..o.warp_count {
-            let mut sampler = AnySampler::pixel(
+            let sampler = AnySampler::pixel(
                 0,
                 0,
                 i as _,

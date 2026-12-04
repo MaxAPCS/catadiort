@@ -323,7 +323,7 @@ impl World {
     pub(super) fn lightrays(
         &self,
         point: &Vec3,
-        uv: &mut samplers::AnySampler,
+        uv: &samplers::AnySampler,
         samples: u16,
     ) -> Vec<(ray::LightRay, f32)> {
         let mut out = Vec::with_capacity(self.num_lights(samples as _));

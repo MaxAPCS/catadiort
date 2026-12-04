@@ -8,6 +8,8 @@
 //! is `set_sequence`, and so on).
 #![allow(dead_code)]
 
+use core::sync::atomic::{AtomicU64, Ordering};
+
 /// The largest f32 below 1, so a sample is always in [0, 1).
 pub const ONE_MINUS_EPSILON: f32 = 1.0 - f32::EPSILON / 2.0;
 
@@ -185,46 +187,44 @@ pub fn owen_scrambled_radical_inverse(base: u32, index: u32, hash: u64) -> f32 {
 /// state with a permuted 32-bit output, one stream per sequence index, and
 /// a jump ahead by any number of steps in O(log n).
 pub struct Pcg32 {
-    state: u64,
+    state: AtomicU64,
     inc: u64,
 }
 
 const PCG32_MULT: u64 = 0x5851f42d4c957f2d;
 
-impl Default for Pcg32 {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl Pcg32 {
     #[inline]
     pub const fn new() -> Self {
         Self {
-            state: 0x853c49e6748fea9b,
+            state: AtomicU64::new(0x853c49e6748fea9b),
             inc: 0xda3e39cb94b95bdb,
         }
     }
 
     pub fn set_sequence(&mut self, sequence: u64, seed: u64) {
-        self.state = 0;
+        self.state = AtomicU64::new(0);
         self.inc = (sequence << 1) | 1;
         self.next();
-        self.state = self.state.wrapping_add(seed);
+        let state = self.state.get_mut();
+        *state = state.wrapping_add(seed);
         self.next();
     }
 
     /// The next 32 random bits.
-    pub fn next(&mut self) -> u32 {
-        let old = self.state;
-        self.state = old.wrapping_mul(PCG32_MULT).wrapping_add(self.inc);
+    pub fn next(&self) -> u32 {
+        let old = self
+            .state
+            .update(Ordering::SeqCst, Ordering::SeqCst, |old| {
+                old.wrapping_mul(PCG32_MULT).wrapping_add(self.inc)
+            });
         let xorshifted = (((old >> 18) ^ old) >> 27) as u32;
         let rot = (old >> 59) as u32;
         xorshifted.rotate_right(rot)
     }
 
     /// The next random number as an f32 in [0, 1).
-    pub fn uniform(&mut self) -> f32 {
+    pub fn uniform(&self) -> f32 {
         fixed_to_float(self.next())
     }
 
@@ -242,6 +242,7 @@ impl Pcg32 {
             cur_mult = cur_mult.wrapping_mul(cur_mult);
             delta /= 2;
         }
-        self.state = acc_mult.wrapping_mul(self.state).wrapping_add(acc_plus);
+        let state = self.state.get_mut();
+        *state = acc_mult.wrapping_mul(*state).wrapping_add(acc_plus);
     }
 }

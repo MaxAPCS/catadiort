@@ -1,5 +1,3 @@
-use std::sync::Mutex;
-
 use ultraviolet::{Vec2x4, Vec3, Vec3x4};
 use wide::f32x4;
 
@@ -52,7 +50,7 @@ impl Integrator for Cook {
         world: &World,
         wghs: Vec3x4,
         rays: ray::Rayx4,
-        spls: [&Mutex<samplers::AnySampler>; 4],
+        spls: [&samplers::AnySampler; 4],
         depth: u16,
     ) -> (
         [Vec3; 4],
@@ -91,11 +89,9 @@ impl Integrator for Cook {
             let wnormf = wider::copysign(hit.wnorm, -hit.wdir);
 
             // Sample RNG
-            let mut spl = spls[i].lock().unwrap();
-            let neerays = world.lightrays(&hit.wpos, &mut spl, self.light_samples);
-            let specdiruv = spl.next2();
-            let aodir = warp::recenter(warp::sample_cosine_hemisphere(spl.next2()), hit.norm);
-            core::mem::drop(spl);
+            let neerays = world.lightrays(&hit.wpos, spls[i], self.light_samples);
+            let specdiruv = spls[i].next2();
+            let aodir = warp::recenter(warp::sample_cosine_hemisphere(spls[i].next2()), hit.norm);
 
             // Global Computations
             let flecdir = hit.wdir.reflected(hit.norm);

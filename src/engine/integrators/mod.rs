@@ -27,7 +27,7 @@ pub(super) trait Integrator: Sync + Send {
         world: &super::world::World,
         wghs: ultraviolet::Vec3x4,
         rays: super::ray::Rayx4,
-        spls: [&std::sync::Mutex<crate::utils::samplers::AnySampler>; 4],
+        spls: [&crate::utils::samplers::AnySampler; 4],
         depth: u16,
     ) -> (
         [ultraviolet::Vec3; 4],

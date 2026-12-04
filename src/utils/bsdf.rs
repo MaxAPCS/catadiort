@@ -1155,7 +1155,7 @@ pub mod test {
         let (mut refused, mut deltas) = (0, 0);
         let mut throughput = 0.0f64;
         for k in 0..count {
-            let mut sampler =
+            let sampler =
                 AnySampler::pixel(k as _, 1, 0, 1, seed, crate::options::Sampler::Independent);
             let u1 = sampler.next1();
             let u2 = sampler.next2();
@@ -1274,7 +1274,7 @@ pub mod test {
         let (mut reflects, mut refused, mut deltas) = (0, 0, 0);
         let (mut power, mut power2) = (0.0f64, 0.0f64);
         for k in 0..count {
-            let mut sampler =
+            let sampler =
                 AnySampler::pixel(k as _, 2, 0, 1, seed, crate::options::Sampler::Independent);
             let u1 = sampler.next1();
             let u2 = sampler.next2();

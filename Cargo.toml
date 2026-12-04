@@ -1,8 +1,8 @@
 [package]
 name = "catadiort"
-version = "0.6.0"
+version = "1.0.0"
 edition = "2024"
-description = "ECE/CS 285 HW2-HW4: a ray tracer in Rust, driven by the C++ scene files"
+description = "Performant Rust CPU SIMD Raytracer"
 build = "build.rs"
 
 [dependencies]

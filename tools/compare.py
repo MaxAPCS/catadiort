@@ -213,7 +213,7 @@ def compare_pair(a_path, b_path, threshold=None, diff=True, crop=None, partial=F
     limit = threshold_for(a_path, b_path) if threshold is None else threshold
     passed = rmse <= limit
     print("%-40s %s  RMSE %.5f (threshold %.3f)%s" % (name, "PASS" if passed else "FAIL", rmse, limit, note))
-    if diff:
+    if diff and not passed:
         d = np.clip(np.abs(a - b).max(axis=2) * 4, 0, 1)
         if mask is not None:
             d = np.where(mask, d, 0)
@@ -222,8 +222,8 @@ def compare_pair(a_path, b_path, threshold=None, diff=True, crop=None, partial=F
     return passed, rmse
 
 
-def compare_folders(a_dir, b_dir, threshold=None, crop=None, partial=False,
-                    require_all=False, exclude=()):
+def compare_folders(a_dir, b_dir, exclude=(), threshold=None, crop=None, partial=False,
+                    require_all=False, diff=False):
     """Every PNG or PFM under a_dir that b_dir has at the same place."""
     passed = failed = missing = absent = 0
     def excluded(rel):
@@ -249,7 +249,7 @@ def compare_folders(a_dir, b_dir, threshold=None, crop=None, partial=False,
             if not os.path.isfile(b):
                 missing += 1
                 continue
-            ok, _ = compare_pair(a, b, threshold, crop=crop, partial=partial)
+            ok, _ = compare_pair(a, b, threshold, crop=crop, partial=partial, diff=diff)
             passed, failed = passed + ok, failed + (not ok)
     print("%d passed, %d failed, %d with no reference, %d required files missing" %
           (passed, failed, missing, absent))
@@ -298,6 +298,7 @@ def main():
     ap = argparse.ArgumentParser(description="Compare renders with the reference renders.")
     ap.add_argument("a", help="an image or a folder")
     ap.add_argument("b", help="the reference image or folder")
+    ap.add_argument("--diff", action="store_true", help="output _diff images?")
     ap.add_argument("--noise", action="store_true", help="A is a Monte Carlo render: is A - B zero-mean noise?")
     ap.add_argument("--threshold", type=float, help="the RMSE threshold for every image (default: per scene)")
     ap.add_argument("--crop", nargs=4, type=int, metavar=("X", "Y", "W", "H"),
@@ -312,9 +313,9 @@ def main():
     if args.noise:
         return 0 if compare_noise(args.a, args.b) else 1
     if os.path.isdir(args.a):
-        return 0 if compare_folders(args.a, args.b, args.threshold, args.crop, args.partial,
-                                   args.require_all, args.exclude) else 1
-    return 0 if compare_pair(args.a, args.b, args.threshold, crop=args.crop, partial=args.partial)[0] else 1
+        return 0 if compare_folders(args.a, args.b, args.exclude, args.threshold, args.crop, args.partial,
+                                   args.require_all, args.diff) else 1
+    return 0 if compare_pair(args.a, args.b, args.threshold, crop=args.crop, partial=args.partial, diff=args.diff)[0] else 1
 
 
 if __name__ == "__main__":
