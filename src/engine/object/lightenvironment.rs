@@ -51,10 +51,9 @@ impl Light for EnvironmentLight {
                     (uv.x as f32).rem_euclid(1.),
                     (uv.y as f32).min(1. - f32::EPSILON),
                 ); // wrap, clamp
-                let dir =
-                    warp::sample_uniform_sphere(uv).rotated_by(Rotor3::from_rotation_xz(-rot));
+                let dir = warp::sample_uniform_sphere(uv);
 
-                let uv = Sphere::bc(dir);
+                let uv = Sphere::bc(dir.rotated_by(Rotor3::from_rotation_xz(*rot)));
                 let pix = imageops::sample_bilinear(tex, uv.0, uv.1).unwrap();
                 ray::LightRay::new(
                     wpos,

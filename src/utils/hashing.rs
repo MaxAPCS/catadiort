@@ -184,7 +184,6 @@ pub fn owen_scrambled_radical_inverse(base: u32, index: u32, hash: u64) -> f32 {
 /// PCG32 (O'Neill 2014), as in pbrt-v4: a 64-bit linear congruential
 /// state with a permuted 32-bit output, one stream per sequence index, and
 /// a jump ahead by any number of steps in O(log n).
-#[derive(Clone, Debug)]
 pub struct Pcg32 {
     state: u64,
     inc: u64,

@@ -37,6 +37,8 @@ All bsdfs pass.
 ### Writeup
 I've realized that a lot of the challenge I've faced has been result of architectural differences I've made from the reference. The extra credit from the HW2 meant a massive amount of additional headache, and I've been working with it the entire time. HW4 has been better, especially considering how self-consistent it is (less branching logic, fewer edge cases) and well-covered the bsdftest is (errors easier to track) compared to HW3. I think the hardest thing has been simply searching for rogue sources of incorrect noise, which is extremely hard to determine.
 
+The light order has not been preserved (incompatible with my architecture).
+
 ## HW3 Results
 
 ### Warps
@@ -166,6 +168,7 @@ CornellBox also now has soft shadows.
 Once again, this has been extremely difficult. It was challenging working through debt from the previous week, and it also took a long time sifting through reference documents to find every little edge case. In particular, deciphering the illumination model was extraordinarily challenging, as the branching behavior of the ambient term was not clear (clear/opaque, coated/uncoated, smooth/rough), and the formulas for each were obfuscated and distant. I managed to recognize each pattern eventually, and I believe my implementation is now correct.
 
 The sampling order has not been preseved.
+The light order has not been preserved.
 There is no caustic suppression nor specular term lobe filtering.
 
 ## HW2 Results

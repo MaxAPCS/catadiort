@@ -8,21 +8,22 @@ impl Light for Sphere {
     fn rayto(&self, wpos: Vec3, uv: Vec2) -> ray::LightRay {
         let wcen = self.centroid();
         let wdir = wcen - wpos;
-        let wdstsq = wdir.mag_sq();
-        let ratio = self.wrad * self.wrad / wdstsq;
+        let wdstsq = wider::mag_sq_d(wcen, wpos);
+        let wradsq = self.wrad as f64 * self.wrad as f64;
+        let ratio = wradsq / wdstsq;
         let wdst = wdstsq.sqrt();
-        let wdir = wdir / wdst;
+        let wdir = wdir / wdst as f32;
 
         if uv.x.is_nan() {
             return ray::LightRay::new_delta(
                 wpos,
                 wdir,
-                wdst - self.wrad,
-                ratio * core::f32::consts::PI * self.material.prop.emission,
+                wdst as f32 - self.wrad,
+                ratio as f32 * core::f32::consts::PI * self.material.prop.emission,
             );
         }
 
-        if self.wrad < wdst {
+        if wradsq < wdstsq {
             let one_minus_cos_theta_max = ratio / (1. + (1. - ratio).sqrt());
             let wsdir =
                 warp::recenter(warp::sample_uniform_cone(uv, one_minus_cos_theta_max), wdir);
@@ -49,7 +50,7 @@ impl Light for Sphere {
             let wsdir = wsdir / wsdst;
 
             let scale =
-                core::f32::consts::PI * (wdst / wsdst) * (wdstsq + self.wrad * self.wrad) / wsdstsq;
+                core::f32::consts::PI * (wdst as f32 / wsdst) * (wdstsq + wradsq) as f32 / wsdstsq;
             ray::LightRay::new_delta(wpos, wsdir, wsdst, self.material.prop.emission * scale)
         }
     }
@@ -64,17 +65,18 @@ impl Light for Sphere {
         }
     }
 
-    fn densityinv(&self, rpos: Vec3, _dir: Vec3, pos: Vec3, _norm: Vec3) -> f32 {
+    fn densityinv(&self, rpos: Vec3, _rdir: Vec3, _pos: Vec3, _norm: Vec3) -> f32 {
         if !self.material.prop.emits() {
             return f32::NAN;
         }
-        let wdstsq = (rpos - pos).mag_sq();
-        let sinthetasq = self.wrad * self.wrad / wdstsq;
-        if self.wrad * self.wrad < wdstsq {
+        let wdstsq = wider::mag_sq_d(rpos, self.centroid());
+        let wradsq = self.wrad as f64 * self.wrad as f64;
+        let sinthetasq = wradsq / wdstsq;
+        if wradsq < wdstsq {
             let one_minus_cos_theta_max = sinthetasq / (1. + (1. - sinthetasq).sqrt());
             warp::uniform_cone_densityinv(one_minus_cos_theta_max)
         } else {
-            0.
+            f32::INFINITY
         }
     }
 }

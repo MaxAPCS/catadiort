@@ -1,12 +1,12 @@
 use core::ops::Range;
 use rayon::iter::{
-    IntoParallelRefMutIterator, ParallelBridge, ParallelDrainRange, ParallelIterator,
+    IntoParallelIterator, IntoParallelRefMutIterator, ParallelDrainRange, ParallelIterator,
 };
 use std::sync::Mutex;
 use ultraviolet::{Vec3, Vec3x4};
 
 use super::{integrators::Integrator, ray, wider, world};
-use crate::{engine::wider::Chunku32x4, utils::samplers::AnySampler};
+use crate::utils::samplers::AnySampler;
 
 /// [(idxs, wghs, rays, spls)]
 type RayBuf = Vec<([u32; 4], Vec3x4, ray::Rayx4, [u64; 4])>;
@@ -80,28 +80,28 @@ impl Screen {
         let spp = (res.2 * res.2) as _;
         let sppx4 = (res.2 * res.2).into();
         let onex4 = 1.into();
-        let (raysone, samplers): (Vec<_>, Vec<_>) = Chunku32x4::from(hslice.flat_map(|y| {
-            (0..res.0).flat_map(move |x| (0..res.2 * res.2).map(move |n| [x, y, n]))
-        }))
-        .par_bridge()
-        .map(|[x, y, n]| {
-            let mut spls = {
-                let x = x.as_array_ref();
-                let y = y.as_array_ref();
-                let n = n.as_array_ref();
-                core::array::from_fn(|i| AnySampler::pixel(x[i], y[i], n[i], spp, seed, sampler))
-            };
-            (
+        let (raysone, samplers): (Vec<_>, Vec<_>) = wider::trirangex4(res.0, hslice, res.2 * res.2)
+            .into_par_iter()
+            .map(|[x, y, n]| {
+                let mut spls = {
+                    let x = x.as_array_ref();
+                    let y = y.as_array_ref();
+                    let n = n.as_array_ref();
+                    core::array::from_fn(|i| {
+                        AnySampler::pixel(x[i], y[i], n[i], spp, seed, sampler)
+                    })
+                };
                 (
-                    (y * res.0 + x).into(),
-                    Vec3x4::one(),
-                    integrator.screenray(basis, res, x, y, n, spls.each_mut()),
-                    (((y - y0) * res.0 + x).mul_widen(sppx4) + n.mul_widen(onex4)).into(),
-                ),
-                spls.map(|spl| Mutex::new(spl)),
-            )
-        })
-        .unzip();
+                    (
+                        (y * res.0 + x).into(),
+                        Vec3x4::one(),
+                        integrator.screenray(basis, res, x, y, n, spls.each_mut()),
+                        (((y - y0) * res.0 + x).mul_widen(sppx4) + n.mul_widen(onex4)).into(),
+                    ),
+                    spls.map(|spl| Mutex::new(spl)),
+                )
+            })
+            .unzip();
 
         Self {
             frame,

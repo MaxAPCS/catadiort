@@ -197,6 +197,7 @@ pub fn load(file: &str, srgb: bool) -> i32 {
 }
 
 /// i wrapped into [0, n) for any sign.
+#[inline]
 fn wrap(i: i32, n: i32) -> i32 {
     i.rem_euclid(n)
 }

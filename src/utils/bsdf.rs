@@ -37,7 +37,6 @@ pub use variant::MIRROR_ALPHA;
 /// One sampled direction. For a delta lobe pdf is the probability of
 /// choosing it and f is set so that f |cos(theta_i)| / pdf is the
 /// throughput; otherwise both are densities per steradian.
-#[derive(Clone, Copy)]
 pub struct BsdfSample {
     pub wi: Vec3,
     pub f: Vec3,

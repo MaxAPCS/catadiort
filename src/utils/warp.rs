@@ -102,6 +102,12 @@ fn archimedes(z: f32, phi: f32) -> Vec3 {
 //     let (s, c) = phi.sin_cos();
 //     Vec3x4::new(zs * c, zs * s, z)
 // }
+#[inline]
+fn archimedesd(z: f64, phi: f64) -> Vec3 {
+    let zs = (1. - z * z).sqrt();
+    let (s, c) = phi.sin_cos();
+    Vec3::new((zs * c) as f32, (zs * s) as f32, z as f32)
+}
 
 /// A direction uniform on the unit sphere. Density 1 / (4 pi).
 pub fn sample_uniform_sphere(uv: Vec2) -> Vec3 {
@@ -118,10 +124,10 @@ pub const fn uniform_sphere_densityinv() -> f32 {
 
 /// A direction uniform in the cone about +z whose half-angle has cosine
 /// cos_theta_max (in [-1, 1)): the sphere light's sampler.
-pub fn sample_uniform_cone(uv: Vec2, one_minus_cos_theta_max: f32) -> Vec3 {
-    let z = 1. - uv.x * one_minus_cos_theta_max;
-    let phi = 2. * core::f32::consts::PI * uv.y;
-    archimedes(z, phi)
+pub fn sample_uniform_cone(uv: Vec2, one_minus_cos_theta_max: f64) -> Vec3 {
+    let z = 1. - uv.x as f64 * one_minus_cos_theta_max;
+    let phi = 2. * core::f64::consts::PI * uv.y as f64;
+    archimedesd(z, phi)
 }
 pub const fn uniform_cone_pdf(one_minus_cos_theta_max: f32) -> f32 {
     if one_minus_cos_theta_max <= 0. {
@@ -129,8 +135,8 @@ pub const fn uniform_cone_pdf(one_minus_cos_theta_max: f32) -> f32 {
     }
     core::f32::consts::FRAC_1_PI / (2. * one_minus_cos_theta_max)
 }
-pub const fn uniform_cone_densityinv(one_minus_cos_theta_max: f32) -> f32 {
-    (2. * one_minus_cos_theta_max) * core::f32::consts::PI
+pub const fn uniform_cone_densityinv(one_minus_cos_theta_max: f64) -> f32 {
+    (one_minus_cos_theta_max * 2. * core::f64::consts::PI) as f32
 }
 
 /// Barycentric coordinates (b0, b1, b2) uniform over a triangle. Density 2
@@ -216,7 +222,7 @@ pub mod test {
                 }
                 "uniform_sphere" => (sample_uniform_sphere(u), uniform_sphere_pdf()),
                 "uniform_cone" => {
-                    let p = sample_uniform_cone(u, 1. - param);
+                    let p = sample_uniform_cone(u, 1. - param as f64);
                     let pdf = if p.z >= param {
                         uniform_cone_pdf(1. - param)
                     } else {
