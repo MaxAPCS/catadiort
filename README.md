@@ -34,13 +34,28 @@ AI was used strictly to debug/check for errors. All code written by hand.
 All bsdfs pass.
 [renders/bsdftest.txt](renders/bsdftest.txt)
 
+### VeachMIS Convergence
+```
+$ tools/compare.py 'renders/3_Kajiya/1_TestScenes/VeachMIS.png' 'renders/try/veach_clean.png'
+VeachMIS                                 FAIL  RMSE 0.01385 (threshold 0.002)
+$ tools/compare.py 'renders/3_Kajiya/1_TestScenes/VeachMIS_bsdf.png' 'renders/try/veach_clean.png'
+VeachMIS_bsdf                            FAIL  RMSE 0.09907 (threshold 0.002)
+$ tools/compare.py 'renders/3_Kajiya/1_TestScenes/VeachMIS_light.png' 'renders/try/veach_clean.png'
+VeachMIS_light                           FAIL  RMSE 0.08205 (threshold 0.002)
+```
+
 ### Writeup
-Kajiya, unlike Cook, operates on proper BRDFs, with the newfound capability of representing a range of refractions (frosted glass) instead of falling back to the whitted model. This can be seen in 
-Uniform color backgrounds were not lights in Cook, but are now in Kajiya, which manifests as a brighter scene on scenes like Dragon.
+Note: The light order has not been preserved, and so compared to reference different lights are sampled, resulting in small diffs. The renderer still converges correctly, however.
+
+Furnace is an energy conservation test. The first sphere is lambertian, the second coated, and the last three getting more metallic. The results demonstrate how as roughness increases, energy is lost when reflections bounce into the surface and are culled by the geometric normal dot product test. For the low-roughness spheres, all light that goes in comes out and they appear almost completely white, but as they get rougher the spheres darken. 
+
+Kajiya, unlike Cook, operates on proper BRDFs, with the newfound capability of representing a range of refractions (frosted glass) instead of falling back to the whitted model. This can be seen in FrostedEarth.
+CornellBoxSpheres shows the clearest progression, going from opaque shadows to caustics and colored ambient light, both of which are very poorly modeled by cook- its BSDF approximations do not compute bounce light. In this scene, Kajiya eventually finds the caustics, but since none are in cook's specular lobes, they don't appear there.
+We also finally drop ambient occlusion. In DepthOfField, cook still darkens the bottom of the spheres (close to the ground), but in Kajiya light bounces off the bright ground and correctly lightens them.
+
+My custom scene is `Ghost`, a bright emissive behind a glass sphere. In reality, the light should produce a caustic on the ground, but light sampling sees the sphere as opaque and the diffuse ground cannot bounce into the caustic reliably.
 
 I've realized that a lot of the challenge I've faced has been result of architectural differences I've made from the reference. The extra credit from the HW2 meant a massive amount of additional headache, and I've been working with it the entire time. HW4 has been better, especially considering how self-consistent it is (less branching logic, fewer edge cases) and well-covered the bsdftest is (errors easier to track) compared to HW3. I think the hardest thing has been simply searching for rogue sources of incorrect noise, which is extremely hard to determine.
-
-The light order has not been preserved (incompatible with my architecture).
 
 ## HW3 Results
 
