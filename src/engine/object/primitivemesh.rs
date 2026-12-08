@@ -159,7 +159,7 @@ impl Primitive for Mesh {
             for i in 0..4 {
                 let tri = hits[i].tri;
                 if !self.cutout.cuts()
-                    || (hits[i].t >= 0. && {
+                    || (!hits[i].t.is_nan() && {
                         hits[i].prim = hits[i].tri;
                         hits[i].tri = u32::MAX;
                         self.cutout.cutout(&self.context(dirs[i], &hits[i]), depth)
@@ -335,33 +335,33 @@ impl Primitive for Tri {
     fn obstruct(&self, ray: &mut ray::LightRay, _: u16) {
         let ray_cross_e2 = ray.dir.cross(self.e2);
         let det = self.e1.dot(ray_cross_e2);
-        // no epsilon- shadows can be a little bigger, who cares
         if det == 0. {
+            // 285
             return; // This ray is parallel to this triangle.
         }
         let inv_det = det.recip();
 
         let s = ray.pos - self.o;
-        let u = inv_det * s.dot(ray_cross_e2);
-        if !(u >= 0. && u <= 1.) {
+        let b = inv_det * s.dot(ray_cross_e2);
+        if !(b >= 0. && b <= 1.) {
             return;
         }
 
         let s_cross_e1 = s.cross(self.e1);
-        let v = inv_det * ray.dir.dot(s_cross_e1);
-        if !(v >= 0. && (u + v) <= 1.) {
+        let c = inv_det * ray.dir.dot(s_cross_e1);
+        if !(c >= 0. && (b + c) <= 1.) {
             return;
         }
 
         let t = inv_det * self.e2.dot(s_cross_e1);
-        if t <= 0. || t >= ray.max_t {
+        if !(t > 0. && t < ray.max_t) {
             return;
         }
 
         // Slow Path: pre-cutout
         ray.hits.push(ray::Hit {
             t,
-            bc: (u, v),
+            bc: (b, c),
             prim: u32::MAX,
             tri: self.id,
         })
@@ -383,29 +383,29 @@ impl Primitive for Tri {
         let inv_det = f64x4::ONE / det;
 
         let s = rwpos - o;
-        let u = inv_det * s.dot(ray_cross_e2);
-        m &= u.cmp_ge(f64x4::ZERO) & u.cmp_le(f64x4::ONE);
+        let b = inv_det * s.dot(ray_cross_e2);
+        m &= b.cmp_ge(f64x4::ZERO) & b.cmp_le(f64x4::ONE);
         if m.none() {
             return;
         }
 
         let s_cross_e1 = s.cross(e1);
-        let v = inv_det * rwdir.dot(s_cross_e1);
-        m &= v.cmp_ge(f64x4::ZERO) & (u + v).cmp_le(f64x4::ONE);
+        let c = inv_det * rwdir.dot(s_cross_e1);
+        m &= c.cmp_ge(f64x4::ZERO) & (b + c).cmp_le(f64x4::ONE);
         if m.none() {
             return;
         }
 
-        let t = inv_det * e2.dot(s_cross_e1);
-        m &= t.cmp_ge(f64x4::ZERO);
+        let t = wider::cast_f32(inv_det * e2.dot(s_cross_e1));
+        let m = wider::cast_m32(m) & t.cmp_ge(f32x4::ZERO) & ray.mask(t);
         if m.none() {
             return;
         }
 
         // Slow Path: pre-cutout
         ray.hits.push(ray::Hitx4 {
-            t: f32x4::blend(wider::cast_m32(m), wider::cast_f32(t), wider::f32x4_NAN),
-            bc: (wider::cast_f32(u), wider::cast_f32(v)),
+            t: f32x4::blend(m, t, wider::f32x4_NAN),
+            bc: (wider::cast_f32(b), wider::cast_f32(c)),
             prim: u32x4::MAX,
             tri: u32x4::splat(self.id),
         })

@@ -1739,8 +1739,8 @@ void playShot(const char *folder, const char *display, int frame)
 
 /* Agent 327, shot 11_02_A: Boris pins the agent against the dresser,
  * frames 152 to 201. */
-void Agent327Pinned(void) { playShot("films/agent327_pinned/", "Agent327Pinned", (int)rtSceneArg(0, 0)); }
+void Agent327Pinned(void) { playShot("assets/films/agent327_pinned/", "Agent327Pinned", (int)rtSceneArg(0, 0)); }
 
 /* Sprite Fright, shot 010_0020_A: Ellie and the snail, frames 101 to 418
  * (the film's shot with four seconds cut from its middle). */
-void SpriteFrightSnail(void) { playShot("films/spritefright_snail/", "SpriteFrightSnail", (int)rtSceneArg(0, 0)); }
+void SpriteFrightSnail(void) { playShot("assets/films/spritefright_snail/", "SpriteFrightSnail", (int)rtSceneArg(0, 0)); }

@@ -157,7 +157,7 @@ impl<P: Primitive> Primitive for BVH<P> {
         while let Some(idx) = stack.pop() {
             let node = &self.nodes[idx as usize];
             let ixt = node.bounds.intersectx4(rays, dirinv.as_array());
-            if rays.mask(ixt).none() {
+            if ixt.is_nan().all() {
                 continue;
             }
             match node.kind {
@@ -216,12 +216,6 @@ enum NodeKind {
     Internal { rgh: u32, axis: Axis },
 }
 
-#[derive(Clone, Copy)]
-struct Bounds {
-    min: Vec3,
-    max: Vec3,
-}
-
 #[repr(u8)]
 #[derive(Clone, Copy)]
 enum Axis {
@@ -239,6 +233,12 @@ impl From<usize> for Axis {
             _ => panic!(),
         }
     }
+}
+
+#[derive(Clone, Copy)]
+struct Bounds {
+    min: Vec3,
+    max: Vec3,
 }
 
 impl Bounds {
@@ -264,7 +264,7 @@ impl Bounds {
             远 = 远.min(tl.max(th));
         }
         远 *= f32x4::splat(BOX_PAD);
-        let m = 近.cmp_le(远) & 远.cmp_ge(f32x4::ZERO);
+        let m = 近.cmp_le(远) & 远.cmp_ge(f32x4::ZERO) & ray.mask(近);
         m.blend(近, wider::f32x4_NAN)
     }
 

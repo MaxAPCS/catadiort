@@ -28,7 +28,6 @@ pub mod aov {
         /// Hit NEE Shadow Ray Proportion
         SHADOW = 6,
         /// Screen Ray BVH Cost
-        #[cfg(all(debug_assertions, feature = "bvh"))]
         COST = 7,
     }
 

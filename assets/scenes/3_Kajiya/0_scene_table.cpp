@@ -34,6 +34,9 @@ void JunkShop(void);
 void Agent327Pinned(void);
 void SpriteFrightSnail(void);
 
+/* 6_FinalProject */
+void GlassTorus(void);
+
 extern "C" const RtSceneEntry RT_SCENES_HW4[] = {
     /* 1_TestScenes/ */
     {"Ghost", Ghost, "test"},
@@ -54,5 +57,7 @@ extern "C" const RtSceneEntry RT_SCENES_HW4[] = {
     /* 5_AnimatedScenes/ */
     {"Agent327Pinned", Agent327Pinned, "animated"},
     {"SpriteFrightSnail", SpriteFrightSnail, "animated"},
+    /* 6_FinalProject */
+    {"GlassTorus", GlassTorus, "test"},
     {NULL, NULL, NULL}
 };

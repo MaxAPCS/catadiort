@@ -242,11 +242,8 @@ impl<'a, I: Integrator> Screen<'a, I> {
                                 return Vec3::zero();
                             }
                             let hitcontext = world.context(dirs[i], &hits[i]);
-                            if hitcontext.color.x.is_nan() {
-                                hitcontext.material.prop.albedo
-                            } else {
-                                hitcontext.color
-                            }
+                            let (_, matr) = hitcontext.shade(0);
+                            matr.albedo
                         })
                     }),
                     aov::AOV::WNORM => rays.peek().map_or_default(|hits| {
@@ -268,7 +265,10 @@ impl<'a, I: Integrator> Screen<'a, I> {
                                 return Vec3::zero();
                             }
                             let hitcontext = world.context(dirs[i], &hits[i]);
-                            0.5 * hitcontext.norm + Vec3::broadcast(0.5)
+                            let (norm, _) = hitcontext.shade(0);
+                            // norm flip against wdir
+                            let norm = wider::copysign(norm.normalized(), -hitcontext.wdir);
+                            0.5 * norm + Vec3::broadcast(0.5)
                         })
                     }),
                     aov::AOV::T => rays.peek().map_or_default(|hits| {
@@ -288,8 +288,8 @@ impl<'a, I: Integrator> Screen<'a, I> {
                             Vec3::new(hitcontext.uv.0, hitcontext.uv.1, 0.)
                         })
                     }),
-                    aov::AOV::SHADOW => todo!(),
                     /*
+                    aov::AOV::SHADOW => todo!(),
                     pub fn aov_shadow_color(unblocked: i32, lights: i32) -> [f32; 3] {
                         let v = if lights > 0 {
                             unblocked as f32 / lights as f32
@@ -305,6 +305,7 @@ impl<'a, I: Integrator> Screen<'a, I> {
                         let v = cost as f32 / 512.0;
                         [v, v, v]
                     } */
+                    _ => unimplemented!(),
                 };
                 (idxs, out)
             })
@@ -314,7 +315,7 @@ impl<'a, I: Integrator> Screen<'a, I> {
         for contribs in contribs {
             for (idxs, out) in contribs {
                 for i in 0..4 {
-                    frame[idxs[i] as usize] = out[i];
+                    frame[idxs[i] as usize] += self.weight * out[i];
                 }
             }
         }
