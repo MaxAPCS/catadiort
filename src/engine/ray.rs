@@ -13,7 +13,6 @@ pub(super) struct Rayx4 {
     /// Maximum Depth, post-cutout
     max_t: f32x4,
 
-    // kajiyaism
     /// Previous BSDF PDF Reciprocal, or NaN for delta
     pub prev_densityinv: f32x4,
 }
@@ -25,7 +24,7 @@ impl Rayx4 {
             pos,
             dir,
             hits: smallvec::SmallVec::new_const(),
-            max_t: wider::f32x4_NAN,
+            max_t: f32x4::new([f32::INFINITY; _]),
             prev_densityinv,
         }
     }
@@ -46,7 +45,7 @@ impl Rayx4 {
     ///
     /// If hits are pre-cutout, this doesn't help
     pub fn mask(&self, t: f32x4) -> f32x4 {
-        !t.is_nan() & (self.max_t.is_nan() | t.cmp_lt(self.max_t))
+        !t.is_nan() & t.cmp_lt(self.max_t)
     }
 
     #[inline]
@@ -65,6 +64,12 @@ impl Rayx4 {
     pub fn get(mut self) -> Option<Hitx4> {
         debug_assert!(self.hits.len() <= 1);
         self.hits.pop()
+    }
+
+    #[inline]
+    pub fn peek(&self) -> Option<&Hitx4> {
+        debug_assert!(self.hits.len() <= 1);
+        self.hits.last()
     }
 }
 
@@ -180,9 +185,10 @@ impl core::ops::Div<f32> for LightRay {
     }
 }
 
+#[derive(Clone, Copy)] // for AOV
 pub(super) struct Hitx4 {
     pub t: f32x4,
-    pub uv: (f32x4, f32x4),
+    pub bc: (f32x4, f32x4),
 
     pub prim: u32x4,
     pub tri: u32x4,
@@ -193,8 +199,8 @@ impl Hitx4 {
         let me = (!self.t.is_nan()) & (other.t.is_nan() | self.t.cmp_le(other.t));
 
         self.t = f32x4::blend(me, self.t, other.t);
-        self.uv.0 = f32x4::blend(me, self.uv.0, other.uv.0);
-        self.uv.1 = f32x4::blend(me, self.uv.1, other.uv.1);
+        self.bc.0 = f32x4::blend(me, self.bc.0, other.bc.0);
+        self.bc.1 = f32x4::blend(me, self.bc.1, other.bc.1);
 
         let me = bytemuck::cast(me);
         self.prim = u32x4::blend(me, self.prim, other.prim);
@@ -205,7 +211,7 @@ impl Hitx4 {
 #[derive(Clone, Copy)] // for BVH
 pub(super) struct Hit {
     pub t: f32,
-    pub uv: (f32, f32),
+    pub bc: (f32, f32),
 
     pub prim: u32,
     pub tri: u32,
@@ -214,14 +220,14 @@ pub(super) struct Hit {
 impl Into<[Hit; 4]> for Hitx4 {
     fn into(self) -> [Hit; 4] {
         let t = self.t.as_array_ref();
-        let u = self.uv.0.as_array_ref();
-        let v = self.uv.1.as_array_ref();
+        let b = self.bc.0.as_array_ref();
+        let c = self.bc.1.as_array_ref();
         let prim = self.prim.as_array_ref();
         let tri = self.tri.as_array_ref();
 
         core::array::from_fn(|i| Hit {
             t: t[i],
-            uv: (u[i], v[i]),
+            bc: (b[i], c[i]),
             prim: prim[i],
             tri: tri[i],
         })
@@ -232,9 +238,9 @@ impl From<[Hit; 4]> for Hitx4 {
     fn from(value: [Hit; 4]) -> Self {
         Self {
             t: core::array::from_fn(|i| value[i].t).into(),
-            uv: (
-                core::array::from_fn(|i| value[i].uv.0).into(),
-                core::array::from_fn(|i| value[i].uv.1).into(),
+            bc: (
+                core::array::from_fn(|i| value[i].bc.0).into(),
+                core::array::from_fn(|i| value[i].bc.1).into(),
             ),
             prim: core::array::from_fn(|i| value[i].prim).into(),
             tri: core::array::from_fn(|i| value[i].tri).into(),

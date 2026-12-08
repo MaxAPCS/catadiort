@@ -12,7 +12,6 @@
 use std::io::Write;
 use std::sync::OnceLock;
 
-use image::GenericImageView;
 use ultraviolet::Vec3;
 
 #[inline]
@@ -140,33 +139,36 @@ const fn pixel_noise(pixel: u32) -> f32 {
     (h >> 8) as f32 * (1.0 / 16777216.0)
 }
 
+/// Write w x h pixels of linear radiance (three floats per pixel, top row
+/// first) as <path>.png, or <path>.jpg with format "jpg" (--format):
+/// scaled by 2^exposure (stops) and graded (rtColorGrade: each channel
+/// times tint, and darkened toward the corners by vignette), through the
+/// tone map ("none": clamped to [0, 1]; "reinhard", "aces" or "filmic": a
+/// curve with a shoulder, as rt.h's rtTonemap says), then sRGB encoded;
 /// The 8-bit image, PNG or JPEG by format: exposure, grade, tone map,
 /// sRGB and the dither below.
-fn write_8bit(
+pub fn write_srgb(
     path: &str,
-    format: &str,
-    rgb: &image::Rgb32FImage,
+    w: u32,
+    h: u32,
+    rgb: Box<[Vec3]>,
+    format: image::ImageFormat,
     tonemap: &str,
     exposure: f32,
     tint: Vec3,
     vignette: f32,
-) -> bool {
+) -> image::ImageResult<String> {
     let tone = tone_map(tonemap);
     let gain = exposure.exp2() * tint;
-    /* The vignette: 1 - vignette r^2, r the distance from the image's
-     * center with the corners at 1 (rtColorGrade). */
-    let (cx, cy) = (
-        0.5 * (rgb.width() - 1) as f32,
-        0.5 * (rgb.height() - 1) as f32,
-    );
-    let corner2 = (cx * cx + cy * cy).max(1.0).recip();
-
-    let image = image::RgbImage::from_par_fn(rgb.width(), rgb.height(), |x, y| {
-        let v = unsafe { rgb.unsafe_get_pixel(x, y) };
+    let (cx, cy) = (0.5 * (w - 1) as f32, 0.5 * (h - 1) as f32);
+    let cornersqinv = (cx * cx + cy * cy).max(1.0).recip();
+    let image = image::RgbImage::from_par_fn(w, h, |x, y| {
+        let v = rgb[(x + y * w) as usize];
         let (dx, dy) = (x as f32 - cx, y as f32 - cy);
-        let falloff = (1.0 - vignette * (dx * dx + dy * dy) * corner2).max(0.0);
-        let noise = pixel_noise(x + y * rgb.width());
-        (Vec3::from(v.0) * gain * falloff)
+        /* The vignette: 1 - vignette r^2, r the normalized distance from center */
+        let falloff = (1.0 - vignette * (dx * dx + dy * dy) * cornersqinv).max(0.0);
+        let noise = pixel_noise(x + y * w);
+        (v * gain * falloff)
             .as_array()
             .map(|v| to8(tone(v.max(0.)), noise))
             .into()
@@ -177,113 +179,59 @@ fn write_8bit(
      * JPEG at quality 92, as the C++ kit's stb_image_write writes it. */
     use image::codecs::jpeg::JpegEncoder;
     use image::codecs::png::{CompressionType, FilterType, PngEncoder};
-    let file = match std::fs::File::create(path) {
-        Ok(f) => f,
-        Err(_) => {
-            eprintln!("could not write {} (run gauchoRT from the kit root)", path);
-            return false;
-        }
+    let path = format!("{}.{}", path, format.extensions_str()[0]);
+    let out = match std::fs::File::create(&path) {
+        Ok(f) => std::io::BufWriter::new(f),
+        Err(e) => return image::ImageResult::Err(image::ImageError::IoError(e)),
     };
-    let out = std::io::BufWriter::new(file);
-    let written = if format == "jpg" {
-        image.write_with_encoder(JpegEncoder::new_with_quality(out, 92))
-    } else {
-        image.write_with_encoder(PngEncoder::new_with_quality(
+    match format {
+        image::ImageFormat::Png => image.write_with_encoder(PngEncoder::new_with_quality(
             out,
             CompressionType::Fast,
             FilterType::NoFilter,
-        ))
-    };
-    if written.is_err() {
-        eprintln!("could not write {}", path);
-        return false;
+        ))?,
+        image::ImageFormat::Jpeg => {
+            image.write_with_encoder(JpegEncoder::new_with_quality(out, 92))?
+        }
+        format => {
+            return image::ImageResult::Err(image::ImageError::Unsupported(
+                image::error::UnsupportedError::from_format_and_kind(
+                    image::error::ImageFormatHint::Exact(format),
+                    image::error::UnsupportedErrorKind::Format(
+                        image::error::ImageFormatHint::Exact(format),
+                    ),
+                ),
+            ));
+        }
     }
-    println!("wrote {} ({} x {})", path, image.width(), image.height());
-    true
+    Ok(path)
 }
 
 /// Portable float map: "PF", the size, a negative scale (meaning
 /// little-endian), then the rows bottom to top, three floats per pixel.
-#[cfg(not(target_endian = "little"))]
-fn write_pfm(
+pub fn write_pfm(
     path: &str,
     w: usize,
     h: usize,
     rgb: &[Vec3],
-) -> Result<(), Box<dyn std::error::Error>> {
-    let file = std::fs::File::create(path)?;
+) -> Result<String, Box<dyn std::error::Error>> {
+    let path = format!("{}.pfm", path);
+    let file = std::fs::File::create(&path)?;
     let mut out = std::io::BufWriter::new(file);
     write!(out, "PF\n{} {}\n-1.0\n", w, h)?;
     for y in (0..h).rev() {
+        #[cfg(not(target_endian = "little"))]
         out.write_all(
             &rgb[y * w..(y + 1) * w]
                 .iter()
                 .flat_map(|v| v.as_array().iter().flat_map(|v| v.to_le_bytes()))
                 .collect::<Vec<_>>(),
         )?;
-    }
-    out.flush()?;
-    Ok(())
-}
-
-#[cfg(target_endian = "little")]
-fn write_pfm(
-    path: &str,
-    w: usize,
-    h: usize,
-    rgb: &[Vec3],
-) -> Result<(), Box<dyn std::error::Error>> {
-    let file = std::fs::File::create(path)?;
-    let mut out = std::io::BufWriter::new(file);
-    write!(out, "PF\n{} {}\n-1.0\n", w, h)?;
-    for y in (0..h).rev() {
+        #[cfg(target_endian = "little")]
         out.write_all(bytemuck::cast_slice(&rgb[y * w..(y + 1) * w]))?;
     }
     out.flush()?;
-    Ok(())
-}
-
-/// Write w x h pixels of linear radiance (three floats per pixel, top row
-/// first) as <path>.png, or <path>.jpg with format "jpg" (--format):
-/// scaled by 2^exposure (stops) and graded (rtColorGrade: each channel
-/// times tint, and darkened toward the corners by vignette), through the
-/// tone map ("none": clamped to [0, 1]; "reinhard", "aces" or "filmic": a
-/// curve with a shoulder, as rt.h's rtTonemap says), then sRGB encoded;
-/// and with pfm as <path>.pfm with the floats as they are, linear, before
-/// exposure, grade and tone map. The folder must exist (cmdline.rs's
-/// image_path makes it). True if every file was written, else stderr says.
-pub fn write_image(
-    path: &str,
-    w: u32,
-    h: u32,
-    rgb: Box<[Vec3]>,
-    pfm: bool,
-    tonemap: &str,
-    exposure: f32,
-    format: &str,
-    tint: Vec3,
-    vignette: f32,
-) -> bool {
-    let dst = image::Rgb32FImage::from_raw(w, h, bytemuck::cast_slice_box(rgb).into_vec()).unwrap();
-    let mut ok = write_8bit(
-        &format!("{}.{}", path, format),
-        format,
-        &dst,
-        tonemap,
-        exposure,
-        tint,
-        vignette,
-    );
-    if pfm {
-        ok &= write_pfm(
-            &format!("{}.pfm", path),
-            w as _,
-            h as _,
-            bytemuck::cast_slice(dst.as_raw()),
-        )
-        .is_ok();
-    }
-    ok
+    Ok(path)
 }
 
 /* reading ---------------------------------------------------------------- */

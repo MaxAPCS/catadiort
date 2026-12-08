@@ -28,20 +28,19 @@ impl Primitive for Sphere {
 
     #[inline]
     fn bounds(&self) -> (Vec3, Vec3) {
-        let owtrans = self.wotrans.inversed();
-        let center = owtrans.extract_translation();
-        let owtrans = owtrans.truncate();
+        let center = self.centroid();
+        let owtrans3 = self.owtrans.truncate();
         let half = Vec3::new(
-            owtrans.cols[0].mag(),
-            owtrans.cols[1].mag(),
-            owtrans.cols[2].mag(),
+            owtrans3.cols[0].mag(),
+            owtrans3.cols[1].mag(),
+            owtrans3.cols[2].mag(),
         );
         (center - half, center + half)
     }
 
     #[inline]
     fn centroid(&self) -> Vec3 {
-        self.wotrans.inversed().extract_translation()
+        self.owtrans.extract_translation()
     }
 
     fn obstruct(&self, ray: &mut ray::LightRay, depth: u16) {
@@ -63,24 +62,26 @@ impl Primitive for Sphere {
                 return;
             }
             if t1 > 0. {
-                let opos1 = ropos + rodir * t1;
-                let wpos1 = ray.pos + ray.dir * t1;
-                let wnorm1 = self.owtrans_dual.transform_vec3(opos1).normalized();
-                if self.cutout.cutout(
-                    &HitContext {
-                        wpos: wpos1,
-                        wdir: ray.dir,
-                        wnorm: wnorm1,
-                        opos: opos1,
-                        t: t1,
-                        uv: Self::bc(opos1),
-                        norm: wnorm1,
-                        wtang: Self::wtang(opos1),
-                        color: Vec3::broadcast(f32::NAN),
-                        material: self.material.clone(),
-                    },
-                    depth,
-                ) {
+                if !self.cutout.cuts() || {
+                    let opos1 = ropos + rodir * t1;
+                    let wpos1 = ray.pos + ray.dir * t1;
+                    let wnorm1 = self.owtrans_dual.transform_vec3(opos1).normalized();
+                    self.cutout.cutout(
+                        &HitContext {
+                            wpos: wpos1,
+                            wdir: ray.dir,
+                            wnorm: wnorm1,
+                            opos: opos1,
+                            t: t1,
+                            uv: Self::bc(opos1),
+                            norm: wnorm1,
+                            wtang: Self::wtang(opos1),
+                            color: Vec3::broadcast(f32::NAN),
+                            material: self.material.clone(),
+                        },
+                        depth,
+                    )
+                } {
                     ray.hit(&self.material);
                     return;
                 }
@@ -97,24 +98,26 @@ impl Primitive for Sphere {
                 return;
             }
             if t2 > 0. {
-                let opos2 = ropos + rodir * t2;
-                let wpos2 = ray.pos + ray.dir * t2;
-                let wnorm2 = self.owtrans_dual.transform_vec3(opos2).normalized();
-                if self.cutout.cutout(
-                    &HitContext {
-                        wpos: wpos2,
-                        wdir: ray.dir,
-                        wnorm: wnorm2,
-                        opos: opos2,
-                        t: t2,
-                        uv: Self::bc(opos2),
-                        norm: wnorm2,
-                        wtang: Self::wtang(opos2),
-                        color: Vec3::broadcast(f32::NAN),
-                        material: self.material.clone(),
-                    },
-                    depth,
-                ) {
+                if !self.cutout.cuts() || {
+                    let opos2 = ropos + rodir * t2;
+                    let wpos2 = ray.pos + ray.dir * t2;
+                    let wnorm2 = self.owtrans_dual.transform_vec3(opos2).normalized();
+                    self.cutout.cutout(
+                        &HitContext {
+                            wpos: wpos2,
+                            wdir: ray.dir,
+                            wnorm: wnorm2,
+                            opos: opos2,
+                            t: t2,
+                            uv: Self::bc(opos2),
+                            norm: wnorm2,
+                            wtang: Self::wtang(opos2),
+                            color: Vec3::broadcast(f32::NAN),
+                            material: self.material.clone(),
+                        },
+                        depth,
+                    )
+                } {
                     ray.hit(&self.material);
                 }
             }
@@ -138,67 +141,58 @@ impl Primitive for Sphere {
         let rodir = wider::cast_s(rodir);
 
         let t1 = wider::cast_f32((-b - discrim.sqrt()) / a);
+        let mut m1 = t1.cmp_ge(f32x4::ZERO);
         let opos1 = ropos + rodir * t1;
-        let wpos1 = rays.pos + rays.dir * t1;
-        let tang1 = Self::tangx4(opos1);
         let uv1 = Self::bcx4(opos1);
-        let m1 =
-            t1.cmp_ge(f32x4::ZERO) & self.cutoutx4(wpos1, rays.dir, t1, opos1, tang1, uv1, depth);
+        if self.cutout.cuts() {
+            m1 &= self.cutoutx4(rays.pos + rays.dir * t1, rays.dir, t1, opos1, uv1, depth)
+        }
 
         if m1.all() {
-            if rays.mask(t1).none() {
-                return;
+            if rays.mask(t1).any() {
+                rays.hit(ray::Hitx4 {
+                    t: t1,
+                    bc: uv1,
+                    prim: u32x4::splat(self.id),
+                    tri: u32x4::MAX,
+                });
             }
-            rays.hit(ray::Hitx4 {
-                t: t1,
-                uv: uv1,
-                prim: u32x4::splat(self.id),
-                tri: u32x4::MAX,
-            });
             return;
         }
 
         let t2 = wider::cast_f32((-b + discrim.sqrt()) / a);
+        let mut m2 = wider::cast_f32(discrim.cmp_ne(f64x4::ZERO)) & t2.cmp_ge(f32x4::ZERO);
         let opos2 = ropos + rodir * t2;
-        let tang2 = Self::tangx4(opos2);
         let uv2 = Self::bcx4(opos2);
-        let m2 = wider::cast_f32(discrim.cmp_ne(f64x4::ZERO))
-            & t2.cmp_ge(f32x4::ZERO)
-            & self.cutoutx4(
-                rays.pos + rays.dir * t2,
-                rays.dir,
-                t2,
-                opos2,
-                tang2,
-                uv2,
-                depth,
-            );
+        if self.cutout.cuts() {
+            m2 &= self.cutoutx4(rays.pos + rays.dir * t2, rays.dir, t2, opos2, uv2, depth);
+        }
 
         let t = m1.blend(t1, m2.blend(t2, wider::f32x4_NAN));
-        if rays.mask(t).none() {
-            return;
+        if rays.mask(t).any() {
+            rays.hit(ray::Hitx4 {
+                t,
+                bc: (
+                    f32x4::blend(m1, uv1.0, uv2.0),
+                    f32x4::blend(m1, uv1.1, uv2.1),
+                ),
+                prim: u32x4::splat(self.id),
+                tri: u32x4::MAX,
+            })
         }
-        rays.hit(ray::Hitx4 {
-            t,
-            uv: (
-                f32x4::blend(m1, uv1.0, uv2.0),
-                f32x4::blend(m1, uv1.1, uv2.1),
-            ),
-            prim: u32x4::splat(self.id),
-            tri: u32x4::MAX,
-        })
     }
 
     fn context(&self, dir: Vec3, hit: &ray::Hit) -> HitContext {
-        let opos = Self::opos(hit.uv);
+        let opos = Self::opos(hit.bc);
+        let wnorm = self.owtrans_dual.transform_vec3(opos).normalized();
         HitContext {
             wpos: self.owtrans.transform_point3(opos),
             wdir: dir,
-            wnorm: opos,
+            wnorm,
             opos,
             t: hit.t,
-            uv: hit.uv,
-            norm: opos,
+            uv: hit.bc,
+            norm: wnorm,
             wtang: Self::wtang(opos),
             color: Vec3::broadcast(f32::NAN),
             material: self.material.clone(),
@@ -214,7 +208,6 @@ impl Sphere {
         wdir: Vec3x4,
         t: f32x4,
         opos: Vec3x4,
-        tang: (Vec3x4, Vec3x4),
         uv: (f32x4, f32x4),
         depth: u16,
     ) -> f32x4 {
@@ -227,6 +220,7 @@ impl Sphere {
         let wnorm: [Vec3; 4] = wider::transform_vecx4(&self.owtrans_dual, opos)
             .normalized()
             .into();
+        let tang = Self::tangx4(opos);
         let opos: [Vec3; 4] = opos.into();
         let t = t.as_array_ref();
         let (ut, vt): ([_; 4], [_; 4]) = (tang.0.into(), tang.1.into());

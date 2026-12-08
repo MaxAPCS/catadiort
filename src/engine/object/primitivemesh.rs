@@ -102,9 +102,8 @@ impl Primitive for Mesh {
 
         let mut wmin = Vec3::broadcast(f32::INFINITY);
         let mut wmax = Vec3::broadcast(f32::NEG_INFINITY);
-        let owtrans = self.wotrans.inversed();
         for ocorn in make_corners!(min.x, max.x, min.y, max.y, min.z, max.z) {
-            let wcorn = owtrans.transform_point3(ocorn);
+            let wcorn = self.owtrans.transform_point3(ocorn);
             wmin = wmin.min_by_component(wcorn);
             wmax = wmax.max_by_component(wcorn);
         }
@@ -117,7 +116,7 @@ impl Primitive for Mesh {
         let ocenter = Self::tricentroid(&self.tris);
         #[cfg(feature = "bvh")]
         let ocenter = self.tris.centroid();
-        self.wotrans.inversed().transform_point3(ocenter)
+        self.owtrans.transform_point3(ocenter)
     }
 
     fn obstruct(&self, ray: &mut ray::LightRay, depth: u16) {
@@ -135,7 +134,7 @@ impl Primitive for Mesh {
         for mut hit in oray.hits {
             hit.prim = hit.tri;
             hit.tri = u32::MAX;
-            if self.cutout.cutout(&self.context(oray.dir, &hit), depth) {
+            if !self.cutout.cuts() || self.cutout.cutout(&self.context(oray.dir, &hit), depth) {
                 ray.hit(&self.material);
             }
         }
@@ -158,16 +157,19 @@ impl Primitive for Mesh {
             let dirs: [_; 4] = oray.dir.into();
             let mut present = false;
             for i in 0..4 {
-                if hits[i].t >= 0. {
-                    hits[i].prim = hits[i].tri;
-                    hits[i].tri = u32::MAX;
-                    if !self.cutout.cutout(&self.context(dirs[i], &hits[i]), depth) {
-                        hits[i].t = f32::NAN
-                    } else {
-                        present = true;
-                    }
+                let tri = hits[i].tri;
+                if !self.cutout.cuts()
+                    || (hits[i].t >= 0. && {
+                        hits[i].prim = hits[i].tri;
+                        hits[i].tri = u32::MAX;
+                        self.cutout.cutout(&self.context(dirs[i], &hits[i]), depth)
+                    })
+                {
+                    present = true;
+                } else {
+                    hits[i].t = f32::NAN
                 }
-                hits[i].tri = hits[i].prim;
+                hits[i].tri = tri;
                 hits[i].prim = self.id;
             }
             if present {
@@ -359,7 +361,7 @@ impl Primitive for Tri {
         // Slow Path: pre-cutout
         ray.hits.push(ray::Hit {
             t,
-            uv: (u, v),
+            bc: (u, v),
             prim: u32::MAX,
             tri: self.id,
         })
@@ -403,19 +405,19 @@ impl Primitive for Tri {
         // Slow Path: pre-cutout
         ray.hits.push(ray::Hitx4 {
             t: f32x4::blend(wider::cast_m32(m), wider::cast_f32(t), wider::f32x4_NAN),
-            uv: (wider::cast_f32(u), wider::cast_f32(v)),
+            bc: (wider::cast_f32(u), wider::cast_f32(v)),
             prim: u32x4::MAX,
             tri: u32x4::splat(self.id),
         })
     }
 
     fn context(&self, dir: Vec3, hit: &ray::Hit) -> HitContext {
-        let bc = hit.uv;
+        let bc = hit.bc;
         HitContext {
             wpos: Vec3::broadcast(f32::NAN),
             wdir: dir,
             wnorm: self.onorm,
-            opos: self.opos(hit.uv),
+            opos: self.opos(hit.bc),
             t: hit.t,
             uv: self.uvs().map_or(bc, |uvs| {
                 trilerp(bc, uvs.map(|[u, v]| Vec2::new(u, v))).into()

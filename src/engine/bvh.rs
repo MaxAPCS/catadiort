@@ -2,17 +2,14 @@
 
 use core::num::NonZeroU32;
 use rayon::iter::{IndexedParallelIterator, IntoParallelRefMutIterator, ParallelIterator};
-use std::sync::LazyLock;
-use ultraviolet::Vec3;
+use ultraviolet::{Vec3, Vec3x4};
 use wide::{CmpGe, CmpLe, f32x4};
 
 use super::{HitContext, Primitive, ray, wider};
-use crate::options::OPTIONS;
 
 const LEAF_SIZE: usize = 4;
 const BOX_PAD: f32 = 1.0 + 4.0 * f32::EPSILON;
 const NUM_BINS: usize = 16;
-static SAH: LazyLock<bool> = LazyLock::new(|| OPTIONS.read().unwrap().bvh == "sah");
 
 pub(super) struct BVH<P: Primitive> {
     id: u32,
@@ -21,7 +18,7 @@ pub(super) struct BVH<P: Primitive> {
 }
 
 impl<P: Primitive + Send> BVH<P> {
-    pub fn create(id: u32, mut primitives: Box<[P]>) -> Self {
+    pub fn create(id: u32, mut primitives: Box<[P]>, midpoint: bool) -> Self {
         let len = primitives.len();
         let mut nodes = Vec::with_capacity(len.saturating_mul(2));
         if !primitives.is_empty() {
@@ -29,7 +26,14 @@ impl<P: Primitive + Send> BVH<P> {
                 .par_iter_mut()
                 .map(|prim| (Bounds::from(prim.bounds()), prim.centroid()))
                 .collect();
-            Self::build(&mut primitives, &mut prim_geom, &mut nodes, 0, len);
+            Self::build(
+                &mut primitives,
+                &mut prim_geom,
+                &mut nodes,
+                0,
+                len,
+                midpoint,
+            );
         }
         primitives
             .par_iter_mut()
@@ -42,12 +46,14 @@ impl<P: Primitive + Send> BVH<P> {
         }
     }
 
+    // TODO make parallel
     fn build(
         primitives: &mut [P],
         prim_geom: &mut [(Bounds, Vec3)],
         nodes: &mut Vec<Node>,
         start: usize,
         end: usize,
+        midpoint: bool,
     ) -> u32 {
         debug_assert!(start < end);
 
@@ -76,10 +82,11 @@ impl<P: Primitive + Send> BVH<P> {
             &mut primitives[start..end],
             &mut prim_geom[start..end],
             &centroid_bounds,
+            midpoint,
         );
 
-        let lft = Self::build(primitives, prim_geom, nodes, start, start + split);
-        let rgh = Self::build(primitives, prim_geom, nodes, start + split, end);
+        let lft = Self::build(primitives, prim_geom, nodes, start, start + split, midpoint);
+        let rgh = Self::build(primitives, prim_geom, nodes, start + split, end, midpoint);
         debug_assert_eq!(lft, idx + 1);
         nodes[idx as usize].kind = NodeKind::Internal {
             rgh,
@@ -114,11 +121,12 @@ impl<P: Primitive> Primitive for BVH<P> {
         if self.nodes.is_empty() {
             return;
         }
+        let dirinv = Vec3::one() / ray.dir;
 
         let mut stack = smallvec::SmallVec::<[u32; 64]>::from_slice(&[0]);
         while let Some(idx) = stack.pop() {
             let node = &self.nodes[idx as usize];
-            if !node.bounds.intersect(ray) {
+            if !node.bounds.intersect(ray, dirinv.as_array()) {
                 continue;
             }
             match node.kind {
@@ -143,11 +151,12 @@ impl<P: Primitive> Primitive for BVH<P> {
         if self.nodes.is_empty() {
             return;
         }
+        let dirinv = Vec3x4::one() / rays.dir;
 
         let mut stack = smallvec::SmallVec::<[u32; 64]>::from_slice(&[0]);
         while let Some(idx) = stack.pop() {
             let node = &self.nodes[idx as usize];
-            let ixt = node.bounds.intersectx4(rays);
+            let ixt = node.bounds.intersectx4(rays, dirinv.as_array());
             if rays.mask(ixt).none() {
                 continue;
             }
@@ -180,6 +189,7 @@ impl<P: Primitive> Primitive for BVH<P> {
 }
 
 impl<P: Primitive + super::Light> BVH<P> {
+    #[inline]
     pub fn light_densityinv(
         &self,
         prim: u32,
@@ -232,11 +242,11 @@ impl From<usize> for Axis {
 }
 
 impl Bounds {
-    fn intersect(&self, ray: &ray::LightRay) -> bool {
+    fn intersect(&self, ray: &ray::LightRay, dirinv: &[f32; 3]) -> bool {
         let (mut 近, mut 远) = (f32::NEG_INFINITY, f32::INFINITY);
         for axis in 0..3 {
-            let tl = (self.min[axis] - ray.pos[axis]) / ray.dir[axis];
-            let th = (self.max[axis] - ray.pos[axis]) / ray.dir[axis];
+            let tl = (self.min[axis] - ray.pos[axis]) * dirinv[axis];
+            let th = (self.max[axis] - ray.pos[axis]) * dirinv[axis];
             近 = 近.max(tl.min(th));
             远 = 远.min(tl.max(th));
         }
@@ -245,11 +255,11 @@ impl Bounds {
     }
 
     /// Returns: near hit t, or NaN
-    fn intersectx4(&self, ray: &ray::Rayx4) -> f32x4 {
+    fn intersectx4(&self, ray: &ray::Rayx4, dirinv: &[f32x4; 3]) -> f32x4 {
         let (mut 近, mut 远) = (f32x4::splat(f32::NEG_INFINITY), f32x4::splat(f32::INFINITY));
         for axis in 0..3 {
-            let tl = (self.min[axis] - ray.pos[axis]) / ray.dir[axis];
-            let th = (self.max[axis] - ray.pos[axis]) / ray.dir[axis];
+            let tl = (self.min[axis] - ray.pos[axis]) * dirinv[axis];
+            let th = (self.max[axis] - ray.pos[axis]) * dirinv[axis];
             近 = 近.max(tl.min(th));
             远 = 远.min(tl.max(th));
         }
@@ -314,6 +324,7 @@ fn split_primitive<P: Primitive>(
     primitives: &mut [P],
     prim_geom: &mut [(Bounds, Vec3)],
     centroid_bounds: &Bounds,
+    midpoint: bool,
 ) -> (usize, usize) {
     let centroid_extent = centroid_bounds.max - centroid_bounds.min;
     let axis = if centroid_extent.x >= centroid_extent.y && centroid_extent.x >= centroid_extent.z {
@@ -324,7 +335,7 @@ fn split_primitive<P: Primitive>(
         2
     };
 
-    if *SAH && let Some(split) = sah_split(primitives, prim_geom, centroid_bounds, axis) {
+    if !midpoint && let Some(split) = sah_split(primitives, prim_geom, centroid_bounds, axis) {
         return (axis, split);
     }
     let split = midpoint_split(primitives, prim_geom, centroid_bounds, axis);

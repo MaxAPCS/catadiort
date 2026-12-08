@@ -3,7 +3,9 @@ use ultraviolet::{Vec3, Vec3x4};
 use super::{Integrator, RECAST_EPSILON};
 use crate::engine::{MEDIUM_IOR, ScreenBasis, World, ray, wider};
 
-pub struct Whitted;
+pub struct Whitted {
+    pub ambient: Vec3,
+}
 
 impl Integrator for Whitted {
     #[inline]
@@ -98,22 +100,31 @@ impl Integrator for Whitted {
             contribs[i] = wgh
                 * ((1. - matr.transmission)
                     * matr.albedo
-                    * (world.ambientcolor + diffuse * core::f32::consts::FRAC_1_PI)
+                    * (self.ambient + diffuse * core::f32::consts::FRAC_1_PI)
                     + matr.specular * specular
                     + matr.emission);
+
+            let mut child = |nwgh: Vec3, dir: Vec3| {
+                let twgh = wgh * nwgh;
+                if twgh.component_max() > 0. {
+                    children[i].push((
+                        twgh,
+                        hit.wpos + wider::copysign(hit.wnorm, dir) * RECAST_EPSILON,
+                        dir,
+                        f32::NAN,
+                    ));
+                }
+            };
 
             // Reflect
             const SQRT_0D15: f32 = 0.38729835;
             const RECIP_0D15: f32 = 0.15f32.recip();
             if matr.transmission == 0. && matr.roughness < SQRT_0D15 && matr.specs() {
                 let reflectdir = hit.wdir.reflected(hit.norm);
-                children[i].push((
-                    wgh * matr.specular
-                        * (1. - matr.roughness * matr.roughness * RECIP_0D15).max(0.),
-                    hit.wpos + wider::copysign(hit.wnorm, reflectdir) * RECAST_EPSILON,
+                child(
+                    matr.specular * (1. - matr.roughness * matr.roughness * RECIP_0D15).max(0.),
                     reflectdir,
-                    f32::NAN,
-                ))
+                );
             }
 
             // Refract
@@ -121,19 +132,12 @@ impl Integrator for Whitted {
                 let (fresnel, refractdir) =
                     refraction(hit.wdir, hit.norm, matr.ior, hit.wnorm.dot(hit.wdir) <= 0.);
                 let reflectdir = hit.wdir.reflected(hit.norm);
-                children[i].push((
-                    wgh * matr.specular * fresnel,
-                    hit.wpos + wider::copysign(hit.wnorm, reflectdir) * RECAST_EPSILON,
-                    reflectdir,
-                    f32::NAN,
-                ));
+                child(matr.specular * fresnel, reflectdir);
                 if !refractdir.x.is_nan() {
-                    children[i].push((
-                        wgh * matr.transmission * (1. - fresnel),
-                        hit.wpos + wider::copysign(hit.wnorm, refractdir) * RECAST_EPSILON,
+                    child(
+                        Vec3::broadcast(matr.transmission * (1. - fresnel)),
                         refractdir,
-                        f32::NAN,
-                    ));
+                    );
                 }
             }
         }

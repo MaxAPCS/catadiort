@@ -31,8 +31,9 @@ impl Integrator for Kajiya {
         let mut raydir =
             (basis.fwd + (1. - 2. * y) * basis.totop + (2. * x - 1.) * basis.torgh).normalized();
 
-        let lens = warp::sample_concentric_diskx4(core::array::from_fn(|i| spls[i].next2()).into());
+        let lens = core::array::from_fn(|i| spls[i].next2()).into();
         if self.lens_radius > 0. {
+            let lens = warp::sample_concentric_diskx4(lens);
             raysrc = basis.eyepos
                 + (basis.top * lens.y + basis.rgh * lens.x) * f32x4::splat(self.lens_radius);
             let lensdst = basis.eyepos + raydir * (self.focus_distance / (raydir.dot(basis.fwd)));
@@ -159,7 +160,7 @@ impl Integrator for Kajiya {
                 // Sample Lights
                 if bsdf.has_non_delta() {
                     'light: {
-                        let mut nr = world.brightray(&hitc.wpos, lightidx, lightuv);
+                        let mut nr = world.brightray(&hitc.wpos, depth + 1, lightidx, lightuv);
                         if nr.occluded() {
                             break 'light;
                         }
@@ -176,14 +177,8 @@ impl Integrator for Kajiya {
                         };
                         let costheta = nr.dir.dot(norm).abs();
 
-                        let lpos = nr.pos + nr.dir * nr.max_t;
                         nr.pos += wider::copysign(wnorm, nr.dir) * RECAST_EPSILON;
-                        if nr.max_t.is_finite() {
-                            let ldir = lpos - nr.pos;
-                            let ldst = ldir.mag();
-                            nr.dir = ldir / ldst;
-                            nr.max_t = ldst - RECAST_EPSILON;
-                        }
+                        nr.max_t -= 0.01; // don't touch the magic number.
 
                         world.obstruct(&mut nr, u16::MAX);
                         contribs[i] +=
@@ -238,6 +233,7 @@ impl Kajiya {
             a * a / (a * a + b * b)
         }
     }
+
     #[inline]
     fn power_heuristicx4(a: f32x4, b: f32x4) -> f32x4 {
         a.is_inf().blend(

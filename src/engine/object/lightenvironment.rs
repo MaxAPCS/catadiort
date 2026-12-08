@@ -34,7 +34,7 @@ pub enum EnvironmentLight {
 }
 
 impl Light for EnvironmentLight {
-    fn rayto(&self, wpos: Vec3, uv: Vec2) -> ray::LightRay {
+    fn rayto(&self, wpos: Vec3, _: u16, uv: Vec2) -> ray::LightRay {
         match self {
             Self::Color(color) => ray::LightRay::new(
                 wpos,

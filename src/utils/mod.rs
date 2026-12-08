@@ -1,5 +1,4 @@
 pub mod bsdf;
-pub mod debug;
 pub mod ggx_albedo;
 pub mod hashing;
 pub mod image;

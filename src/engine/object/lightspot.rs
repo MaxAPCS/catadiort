@@ -13,7 +13,7 @@ pub struct SpotLight {
 }
 
 impl Light for SpotLight {
-    fn rayto(&self, pos: Vec3, _: Vec2) -> LightRay {
+    fn rayto(&self, pos: Vec3, _: u16, _: Vec2) -> LightRay {
         let dir = pos - self.pos;
         let dst_sq = dir.mag_sq();
         let dst = dst_sq.sqrt();

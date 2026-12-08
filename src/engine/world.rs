@@ -30,7 +30,6 @@ pub(crate) struct World {
     #[cfg(feature = "bvh")]
     spherebvh: Option<BVH<object::Sphere>>,
 
-    pub ambientcolor: Vec3,
     pub environmentuniform: bool,
     pub environmentcolor: Vec3,
     pub environmenttex: i32,
@@ -61,7 +60,6 @@ impl World {
             #[cfg(feature = "bvh")]
             spherebvh: None,
 
-            ambientcolor: Vec3::broadcast(0.),
             environmentuniform: false,
             environmentcolor: Vec3::broadcast(0.),
             environmenttex: -1,
@@ -116,7 +114,7 @@ impl World {
     }
 
     /// Build acceleration structures, emissive lights
-    pub fn finish(&mut self) {
+    pub fn finish(&mut self, bvh_midpoint: bool) {
         self.environmentlight = if self.environmenttex >= 0 {
             texture::with_texture(self.environmenttex, |envtex| {
                 envtex.map(|envtex| {
@@ -163,7 +161,7 @@ impl World {
             .meshtris
             .par_drain(..)
             .enumerate()
-            .map(|(id, (_, m))| Arc::new(BVH::create(id as _, m)))
+            .map(|(id, (_, m))| Arc::new(BVH::create(id as _, m, bvh_midpoint)))
             .collect();
         let meshes = self
             .meshinstances
@@ -193,10 +191,11 @@ impl World {
         }
         #[cfg(feature = "bvh")]
         {
-            self.meshbvh = Some(BVH::create(u32::MAX, meshes));
+            self.meshbvh = Some(BVH::create(u32::MAX, meshes, bvh_midpoint));
             self.spherebvh = Some(BVH::create(
                 u32::MAX,
                 core::mem::take(&mut self.spheres).into_boxed_slice(),
+                bvh_midpoint,
             ));
             let mut old: Vec<_> = core::mem::take(&mut self.meshlights);
             self.meshlights = self
@@ -295,26 +294,29 @@ impl World {
                 * samples
     }
 
-    // whittedism
     pub(super) fn shadowrays(&self, point: Vec3) -> impl Iterator<Item = ray::LightRay> {
-        let nanuv = Vec2::broadcast(f32::NAN);
+        const NANUV: Vec2 = Vec2::broadcast(f32::NAN);
         core::iter::chain(
             core::iter::chain(
-                self.pointlights.iter().map(move |l| l.rayto(point, nanuv)),
+                self.pointlights
+                    .iter()
+                    .map(move |l| l.rayto(point, u16::MAX, NANUV)),
                 core::iter::chain(
                     self.meshlights()
                         .into_iter()
-                        .map(move |l| l.rayto(point, nanuv)),
+                        .map(move |l| l.rayto(point, u16::MAX, NANUV)),
                     self.spherelights()
                         .into_iter()
-                        .map(move |l| l.rayto(point, nanuv)),
+                        .map(move |l| l.rayto(point, u16::MAX, NANUV)),
                 ),
             ),
             core::iter::chain(
                 self.directionallights
                     .iter()
-                    .map(move |l| l.rayto(point, nanuv)),
-                self.spotlights.iter().map(move |l| l.rayto(point, nanuv)),
+                    .map(move |l| l.rayto(point, u16::MAX, NANUV)),
+                self.spotlights
+                    .iter()
+                    .map(move |l| l.rayto(point, u16::MAX, NANUV)),
             ),
         )
     }
@@ -323,6 +325,7 @@ impl World {
     pub(super) fn lightrays(
         &self,
         point: &Vec3,
+        depth: u16,
         uv: &samplers::AnySampler,
         samples: u16,
     ) -> Vec<(ray::LightRay, f32)> {
@@ -339,19 +342,28 @@ impl World {
                         ((i as f32 + sample.x) / m as f32).min(1.),
                         ((j as f32 + sample.y) / n as f32).min(1.),
                     );
-                    let r = l.rayto(*point, uv) / samplesinv;
+                    let r = l.rayto(*point, depth, uv) / samplesinv;
                     out.push((r, c));
                 }
             }
         }
         for l in self.pointlights.iter() {
-            out.push((l.rayto(*point, uv.next2()), l.cos_angular_radius(*point)));
+            out.push((
+                l.rayto(*point, depth, uv.next2()),
+                l.cos_angular_radius(*point),
+            ));
         }
         for l in self.spotlights.iter() {
-            out.push((l.rayto(*point, uv.next2()), l.cos_angular_radius(*point)));
+            out.push((
+                l.rayto(*point, depth, uv.next2()),
+                l.cos_angular_radius(*point),
+            ));
         }
         for l in self.directionallights.iter() {
-            out.push((l.rayto(*point, uv.next2()), l.cos_angular_radius(*point)));
+            out.push((
+                l.rayto(*point, depth, uv.next2()),
+                l.cos_angular_radius(*point),
+            ));
         }
         for l in self.meshlights() {
             let c = l.cos_angular_radius(*point);
@@ -362,7 +374,7 @@ impl World {
                         ((i as f32 + sample.x) / m as f32).min(1.),
                         ((j as f32 + sample.y) / n as f32).min(1.),
                     );
-                    let r = l.rayto(*point, uv) / samplesinv;
+                    let r = l.rayto(*point, depth, uv) / samplesinv;
                     out.push((r, c));
                 }
             }
@@ -376,7 +388,7 @@ impl World {
                         ((i as f32 + sample.x) / m as f32).min(1.),
                         ((j as f32 + sample.y) / n as f32).min(1.),
                     );
-                    let r = l.rayto(*point, uv) / samplesinv;
+                    let r = l.rayto(*point, depth, uv) / samplesinv;
                     out.push((r, c));
                 }
             }
@@ -384,8 +396,7 @@ impl World {
         out
     }
 
-    // kajiyaism
-    pub(super) fn brightray(&self, point: &Vec3, idx: f32, uv: Vec2) -> ray::LightRay {
+    pub(super) fn brightray(&self, point: &Vec3, depth: u16, idx: f32, uv: Vec2) -> ray::LightRay {
         let n = self.num_lights(1);
         if n == 0 {
             return ray::LightRay::empty();
@@ -395,37 +406,37 @@ impl World {
         let mut i = 0;
         for l in self.pointlights.iter() {
             if idx == i {
-                return l.rayto(*point, uv) / n as f32;
+                return l.rayto(*point, depth, uv) / n as f32;
             }
             i += 1;
         }
         for l in self.spotlights.iter() {
             if idx == i {
-                return l.rayto(*point, uv) / n as f32;
+                return l.rayto(*point, depth, uv) / n as f32;
             }
             i += 1;
         }
         for l in self.directionallights.iter() {
             if idx == i {
-                return l.rayto(*point, uv) / n as f32;
+                return l.rayto(*point, depth, uv) / n as f32;
             }
             i += 1;
         }
         for l in self.meshlights() {
             if idx == i {
-                return l.rayto(*point, uv) / n as f32;
+                return l.rayto(*point, depth, uv) / n as f32;
             }
             i += 1;
         }
         for l in self.spherelights() {
             if idx == i {
-                return l.rayto(*point, uv) / n as f32;
+                return l.rayto(*point, depth, uv) / n as f32;
             }
             i += 1;
         }
         if let Some(l) = &self.environmentlight {
             if idx == i {
-                return l.rayto(*point, uv) / n as f32;
+                return l.rayto(*point, depth, uv) / n as f32;
             }
         }
         unreachable!()

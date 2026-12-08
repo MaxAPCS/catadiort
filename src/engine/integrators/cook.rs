@@ -6,6 +6,7 @@ use crate::engine::{MEDIUM_IOR, ScreenBasis, World, ray, wider};
 use crate::utils::{ggx_albedo, samplers, warp};
 
 pub struct Cook {
+    pub ambient: Vec3,
     pub lens_radius: f32,
     pub focus_distance: f32,
     pub ao_distance: f32,
@@ -89,7 +90,7 @@ impl Integrator for Cook {
             let wnormf = wider::copysign(hit.wnorm, -hit.wdir);
 
             // Sample RNG
-            let neerays = world.lightrays(&hit.wpos, spls[i], self.light_samples);
+            let neerays = world.lightrays(&hit.wpos, depth + 1, spls[i], self.light_samples);
             let specdiruv = spls[i].next2();
             let aodir = warp::recenter(warp::sample_cosine_hemisphere(spls[i].next2()), hit.norm);
 
@@ -229,12 +230,13 @@ impl Integrator for Cook {
                 (1. - matr.transmission) * diffuse + specular
             };
 
-            // TODO specular rays should ignore consumed NEE emission
+            // COOKFIX specular rays should ignore consumed NEE emission
 
             let mut child = |nwgh: Vec3, dir: Vec3| {
-                if (wgh * nwgh).component_max() > 0. {
+                let twgh = wgh * nwgh;
+                if twgh.component_max() > 0. {
                     children[i].push((
-                        wgh * nwgh,
+                        twgh,
                         hit.wpos + wider::copysign(hit.wnorm, dir) * RECAST_EPSILON,
                         dir,
                         f32::NAN,
@@ -362,7 +364,7 @@ impl Integrator for Cook {
             };
 
             // Compute Ambient Occlusion Color (k_a * V_ao)
-            let ambientcolor = if self.ao_distance > 0. && world.ambientcolor != Vec3::zero() && {
+            let ambientcolor = if self.ao_distance > 0. && self.ambient != Vec3::zero() && {
                 let mut ar = ray::LightRay::new(
                     hit.wpos + wnormf * RECAST_EPSILON,
                     aodir,
@@ -375,11 +377,11 @@ impl Integrator for Cook {
             } {
                 Vec3::zero()
             } else {
-                world.ambientcolor
+                self.ambient
             };
 
             // Compute Caustic Emission Factor
-            let emissioncoeff = 1.; // TODO
+            let emissioncoeff = 1.; // COOKFIX
 
             // Compute Weighted Final Color
             contribs[i] =

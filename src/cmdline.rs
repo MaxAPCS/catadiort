@@ -10,7 +10,7 @@
 use std::ffi::{CStr, c_char};
 use std::path::Path;
 
-use crate::options::{Integrator, OPTIONS, Options, RT_HOMEWORK, SampleStrategy};
+use crate::options::{Integrator, OPTIONS, Options, SampleStrategy, aov};
 
 /* scenes ----------------------------------------------------------------- */
 
@@ -184,18 +184,12 @@ const WHITTED_LEAVES_OUT: &[&str] = &["Aliasing_64", "DepthOfField_near", "Depth
 /// Whether the integrator has a reference image of the scene, from a table
 /// of homework hw.
 fn has_reference(name: &str, hw: i32, own: Integrator) -> bool {
-    if hw > own as i32 {
-        return false; /* a later homework's scene */
-    }
-    if hw == own as i32 {
-        return !matches!(own, Integrator::Whitted) || !WHITTED_LEAVES_OUT.contains(&name);
-    }
-    if matches!(own, Integrator::Cook) {
-        COOK_RENDERS_AGAIN
-    } else {
-        KAJIYA_RENDERS_AGAIN
-    }
-    .contains(&name)
+    hw == own as i32
+        || match own {
+            Integrator::Whitted => !WHITTED_LEAVES_OUT.contains(&name),
+            Integrator::Cook => COOK_RENDERS_AGAIN.contains(&name),
+            Integrator::Kajiya => KAJIYA_RENDERS_AGAIN.contains(&name),
+        }
 }
 
 /// Whether the scene argument selects this entry of a table of homework hw:
@@ -207,7 +201,7 @@ pub fn selected(scene: &str, s: &Scene, hw: i32) -> bool {
         return true;
     }
     let o = OPTIONS.read().expect("options");
-    if hw > RT_HOMEWORK as i32 || !has_reference(s.name, hw, o.integrator) {
+    if !has_reference(s.name, hw, o.integrator) {
         return false;
     }
     if scene == "stills" {
@@ -279,18 +273,9 @@ options, each overriding what the scene file set:
   --bvh sah|midpoint      which BVH builder (a renderer with one builder ignores it)
 "
     );
-    let integrator = OPTIONS.read().expect("options").integrator.clone();
+    let integrator = OPTIONS.read().expect("options").integrator;
     for table in tables {
-        eprintln!(
-            "{} scenes ({}/):{}",
-            table.label,
-            table.folder,
-            if table.hw > RT_HOMEWORK as i32 {
-                ", by name only until RT_HOMEWORK reaches this homework"
-            } else {
-                ""
-            }
-        );
+        eprintln!("{} scenes ({}/):{}", table.label, table.folder, "");
         let mut tier = "";
         for s in &table.scenes {
             if s.tier != tier {
@@ -302,7 +287,7 @@ options, each overriding what the scene file set:
             } else {
                 ""
             });
-            if table.hw <= RT_HOMEWORK as i32 && !has_reference(s.name, table.hw, integrator) {
+            if !has_reference(s.name, table.hw, integrator) {
                 note += &format!(" (by name only under {})", integrator.to_string());
             }
             eprintln!("    {}{}", s.name, note);
@@ -357,36 +342,30 @@ fn number(option: &str, value: &str) -> f32 {
 /// Fill OPTIONS from the command line and return the scene argument (None
 /// if there was none).
 fn read_options(args: &[String], tables: &[SceneTable]) -> Option<String> {
-    let mut o = Options::new();
+    let mut o = Options::default();
     let mut scene: Option<String> = None;
     let mut i = 1;
     while i < args.len() {
         let a = args[i].as_str();
         match a {
-            "--integrator" => {
-                let integstr = value_of(args, &mut i, a).to_string();
-                match integstr.as_str().try_into() {
-                    Ok(integ) => {
-                        if integ > RT_HOMEWORK {
-                            fail(&format!(
-                                "--integrator {} is HW{}'s integrator, and this renderer is at HW{}.\nWhen HW{} starts, set RT_HOMEWORK to {} in src/options.rs.",
-                                o.integrator.to_string(),
-                                integstr,
-                                RT_HOMEWORK.to_string(),
-                                integstr,
-                                integstr
-                            ));
-                        };
-                        o.integrator = integ
-                    }
-                    Err(_) => {
-                        fail(&format!(
-                            "--integrator: whitted, cook or kajiya, not '{}'",
-                            integstr
-                        ));
-                    }
+            "--aov" => match aov::AOVs::try_from(value_of(args, &mut i, a)) {
+                Ok(aovs) => o.aov = aovs,
+                Err(e) => {
+                    fail(&format!(
+                        "--aov: raydir|normal|ng|depth|uv|albedo|cost|shadow|ao, not '{}'",
+                        e
+                    ));
                 }
-            }
+            },
+            "--integrator" => match Integrator::try_from(value_of(args, &mut i, a)) {
+                Ok(integ) => o.integrator = integ,
+                Err(e) => {
+                    fail(&format!(
+                        "--integrator: whitted, cook or kajiya, not '{}'",
+                        e
+                    ));
+                }
+            },
             "--width" => o.width = positive_int(a, value_of(args, &mut i, a)).try_into().ok(),
             "--height" => o.height = positive_int(a, value_of(args, &mut i, a)).try_into().ok(),
             "--spp" => {
@@ -397,7 +376,16 @@ fn read_options(args: &[String], tables: &[SceneTable]) -> Option<String> {
                     fail(&format!("--spp: {} not perfect square", spp))
                 };
             }
-            "--max-depth" => o.max_depth = integer_at_least(a, value_of(args, &mut i, a), 0),
+            "--max-depth" => {
+                let s = value_of(args, &mut i, a);
+                match s.parse() {
+                    Ok(max_depth) => o.max_depth = Some(max_depth),
+                    Err(e) if *e.kind() == core::num::IntErrorKind::NegOverflow => {
+                        o.max_depth = None
+                    }
+                    _ => fail(&format!("--max-depth: integer, not '{}'", s)),
+                }
+            }
             "--threads" => o.threads = positive_int(a, value_of(args, &mut i, a)) as _,
             "--ambient" => {
                 let mut ambient = [0.; _];
@@ -420,9 +408,13 @@ fn read_options(args: &[String], tables: &[SceneTable]) -> Option<String> {
             "--out" => o.out = value_of(args, &mut i, a).to_string(),
             "--pfm" => o.pfm = true,
             "--format" => {
-                o.format = value_of(args, &mut i, a).to_string();
-                if !matches!(o.format.as_str(), "png" | "jpg") {
-                    fail(&format!("--format: png or jpg, not '{}'", o.format));
+                let s = value_of(args, &mut i, a);
+                if let Some(format) = image::ImageFormat::from_extension(s)
+                    && matches!(format, image::ImageFormat::Png | image::ImageFormat::Jpeg)
+                {
+                    o.format = format;
+                } else {
+                    fail(&format!("--format: png or jpg, not '{}'", s));
                 }
             }
             "--tonemap" => {
@@ -435,8 +427,7 @@ fn read_options(args: &[String], tables: &[SceneTable]) -> Option<String> {
                 }
             }
             "--exposure" => {
-                o.exposure = value_of(args, &mut i, a).parse::<f64>().unwrap_or(0.0) as f32;
-                o.exposure_set = true;
+                o.exposure = Some(value_of(args, &mut i, a).parse::<f64>().unwrap_or(0.0) as f32);
             }
             "--sampler" => {
                 let s = value_of(args, &mut i, a).to_string();
@@ -456,9 +447,10 @@ fn read_options(args: &[String], tables: &[SceneTable]) -> Option<String> {
                 }
             }
             "--light-samples" => {
-                o.light_samples = value_of(args, &mut i, a).parse::<i32>().unwrap_or(0);
-                if o.light_samples < 1 {
-                    fail("--light-samples needs a positive integer");
+                let s = value_of(args, &mut i, a);
+                match s.parse() {
+                    Ok(light_samples) => o.light_samples = light_samples,
+                    _ => fail(&format!("--light-samples: positive integer, not '{}'", s)),
                 }
             }
             "--warptest" => {
@@ -487,24 +479,26 @@ fn read_options(args: &[String], tables: &[SceneTable]) -> Option<String> {
             "--ISstrategy" | "--strategy" => {
                 let s = value_of(args, &mut i, a);
                 match s.try_into() {
-                    Ok(s) => o.is_strategy = s,
+                    Ok(s) => o.strategy = s,
                     Err(_) => fail(&format!("--ISstrategy: mis, light or bsdf, not '{}'", s)),
                 }
             }
             "--env-sampling" => {
-                o.env_sampling = value_of(args, &mut i, a).to_string();
-                if !["importance", "uniform"].contains(&o.env_sampling.as_str()) {
-                    fail(&format!(
+                match value_of(args, &mut i, a) {
+                    "importance" => o.env_uniform = false,
+                    "uniform" => o.env_uniform = true,
+                    s => fail(&format!(
                         "--env-sampling: importance or uniform, not '{}'",
-                        o.env_sampling
-                    ));
-                }
+                        s
+                    )),
+                };
             }
             "--bvh" => {
-                o.bvh = value_of(args, &mut i, a).to_string();
-                if !matches!(o.bvh.as_str(), "sah" | "midpoint") {
-                    fail(&format!("--bvh: sah or midpoint, not '{}'", o.bvh));
-                }
+                match value_of(args, &mut i, a) {
+                    "sah" => o.bvh_midpoint = false,
+                    "midpoint" => o.bvh_midpoint = true,
+                    s => fail(&format!("--bvh: sah or midpoint, not '{}'", s)),
+                };
             }
             "--help" | "-h" => {
                 usage(tables);
@@ -514,23 +508,18 @@ fn read_options(args: &[String], tables: &[SceneTable]) -> Option<String> {
             "--frames" => {
                 let v = value_of(args, &mut i, a);
                 let (first, last) = match v.split_once('-') {
-                    Some((f, l)) => (f.parse::<i32>().ok(), l.parse::<i32>().ok()),
-                    None => (v.parse::<i32>().ok(), v.parse::<i32>().ok()),
+                    Some((f, l)) => (f.parse(), l.parse()),
+                    None => (v.parse(), v.parse()),
                 };
                 match (first, last) {
-                    (Some(f), Some(l)) if f >= 0 && l >= f => {
-                        o.frame_first = f;
-                        o.frame_last = l;
+                    (Ok(f), Ok(l)) if f <= l => {
+                        o.frames = Some((f, l));
                     }
                     _ => fail(&format!(
                         "--frames: a frame number N or a range A-B, from 0, not '{}'",
                         v
                     )),
                 }
-            }
-            "--trace" => {
-                o.trace_x = integer_at_least(a, value_of(args, &mut i, a), 0) as _;
-                o.trace_y = integer_at_least(a, value_of(args, &mut i, a), 0) as _;
             }
             "--lens" => {
                 o.lens = number(a, value_of(args, &mut i, a));
@@ -615,19 +604,19 @@ pub fn parse_command_line(args: &[String], tables: &[SceneTable]) -> String {
 /// appended for a debug image, _light or _bsdf for --ISstrategy, and
 /// _uniform for --env-sampling uniform, so a variant never overwrites the
 /// default. Makes the folder, so a renderer only ever has to write a file.
-pub fn image_path(display: &str) -> String {
-    let o = OPTIONS.read().expect("options");
-    let mut path = o.out.clone();
+pub fn image_path(
+    display: &str,
+    mut path: String,
+    integrator: Integrator,
+    strategy: SampleStrategy,
+    env_uniform: bool,
+) -> String {
     if path.is_empty() {
-        let folder = o.integrator.folder();
-        path = format!("renders/{}/{}", folder, display);
-        if !o.aov.is_empty() {
-            path = format!("{}_{}", path, o.aov);
+        path = format!("renders/{}/{}", integrator.folder(), display);
+        if !matches!(strategy, SampleStrategy::MultiImportance) {
+            path = format!("{}_{}", path, strategy.to_string());
         }
-        if !matches!(o.is_strategy, SampleStrategy::MultiImportance) {
-            path = format!("{}_{}", path, o.is_strategy.to_string());
-        }
-        if o.env_sampling == "uniform" {
+        if env_uniform {
             path = format!("{}_uniform", path);
         }
     }

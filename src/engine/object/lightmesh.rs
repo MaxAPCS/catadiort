@@ -30,7 +30,7 @@ pub struct MeshLight {
 }
 
 impl Light for MeshLight {
-    fn rayto(&self, rwpos: Vec3, uv: Vec2) -> ray::LightRay {
+    fn rayto(&self, rwpos: Vec3, depth: u16, uv: Vec2) -> ray::LightRay {
         // Total Worldspace Area
         let twarea = *self.warea.last().unwrap();
 
@@ -98,31 +98,37 @@ impl Light for MeshLight {
         let odst = odir.mag();
         let odir = odir / odst;
 
-        let mut hit = sotri.context(
-            odir,
-            &ray::Hit {
-                t: odst,
-                uv: (sbc.y, sbc.z),
-                prim: u32::MAX,
-                tri: u32::MAX,
-            },
-        );
-        hit.opos = sopos;
-        hit.wpos = swpos;
-        hit.wdir = wdir;
-        hit.wnorm = wnorm;
-        hit.t = wdst;
-        hit.norm = self.owtrans_dual.transform_vec3(hit.norm).normalized();
-        hit.wtang.0 = self.owtrans_dual.transform_vec3(hit.wtang.0);
-        hit.wtang.1 = self.owtrans_dual.transform_vec3(hit.wtang.1);
-        hit.material = self.material.clone();
-        if !self.cutout.cutout(&hit, u16::MAX) {
-            return ray::LightRay::empty();
-        }
-        let (_, matr) = hit.shade(1); // fixme use source depth + 1
+        let emission = if self.cutout.cuts() || self.material.shades() {
+            let mut hit = sotri.context(
+                odir,
+                &ray::Hit {
+                    t: odst,
+                    bc: (sbc.y, sbc.z),
+                    prim: u32::MAX,
+                    tri: u32::MAX,
+                },
+            );
+            hit.opos = sopos;
+            hit.wpos = swpos;
+            hit.wdir = wdir;
+            hit.wnorm = wnorm;
+            hit.t = wdst;
+            hit.norm = self.owtrans_dual.transform_vec3(hit.norm).normalized();
+            hit.wtang.0 = self.owtrans_dual.transform_vec3(hit.wtang.0);
+            hit.wtang.1 = self.owtrans_dual.transform_vec3(hit.wtang.1);
+            hit.material = self.material.clone();
+            if !self.cutout.cutout(&hit, u16::MAX) {
+                return ray::LightRay::empty();
+            }
+            let (_, matr) = hit.shade(depth);
+
+            matr.emission
+        } else {
+            self.material.prop.emission
+        };
 
         let densityinv = twarea * cos / wdst2;
-        ray::LightRay::new(rwpos, wdir, wdst, matr.emission, densityinv)
+        ray::LightRay::new(rwpos, wdir, wdst, emission, densityinv)
     }
 
     fn cos_angular_radius(&self, wpos: Vec3) -> f32 {

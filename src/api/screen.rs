@@ -6,14 +6,15 @@ use std::{
 use ultraviolet::Vec3;
 
 use super::*;
-use crate::engine::{Screen, ScreenBasis, integrators};
-use crate::options::{Integrator, OPTIONS, Options};
+use crate::options::{Integrator, OPTIONS, Options, Sampler};
 use crate::utils::{
-    image::write_image,
-    texture,
+    image, texture,
     timer::{RenderBudget, Timer},
 };
-use crate::{AOV, options::Sampler};
+use crate::{
+    engine::{Screen, ScreenBasis, integrators},
+    utils::image::write_srgb,
+};
 
 /// Maximum Concurrent Rays
 const RAY_CONCURRENCY: u32 = 2u32.pow(24);
@@ -338,57 +339,60 @@ pub unsafe extern "C" fn rtEnvironmentPortal(corners: *const [RtPoint; 4]) {
 #[unsafe(no_mangle)]
 pub extern "C" fn rtWorldBegin(frame: RtInt) -> RtInt {
     world::clear();
-    let o = OPTIONS.read().unwrap();
-    (o.frame_first < 0 || (frame >= o.frame_first && frame <= o.frame_last)) as RtInt
+    if let Some((f, l)) = OPTIONS.read().unwrap().frames {
+        (f as i32 <= frame && frame <= l as i32) as RtInt
+    } else {
+        true as RtInt
+    }
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn rtWorldEnd() {
     let o = OPTIONS.read().unwrap();
     let mut s = state();
+    if let Some(ambient) = o.ambient {
+        s.ambient = ambient.into();
+    }
+    if let Some(sampler) = o.sampler {
+        s.sampler = sampler;
+    }
+    let seed = o.seed;
     if let Some(width) = o.width {
         s.res.0 = width.into();
     }
     if let Some(height) = o.height {
         s.res.1 = height.into();
     }
-    if let Some(sampler) = o.sampler {
-        s.sampler = sampler;
-    }
     if let Some(spp) = o.spp {
         s.samples = spp.isqrt().get() as _;
     }
-    if o.max_depth >= 0 {
-        s.max_depth = o.max_depth as _;
-    }
-    if let Some(ambient) = o.ambient {
-        s.ambient = ambient.into();
+    if let Some(max_depth) = o.max_depth {
+        s.max_depth = max_depth;
     }
     if o.lens >= 0. {
         s.lens_radius = o.lens;
     }
-    let light_samples = o.light_samples as _;
-    let samplestrategy = o.is_strategy;
-    let seed = o.seed;
+    let aovs: Vec<_> = o.aov.list().into_iter().collect();
 
     if matches!(o.integrator, Integrator::Whitted) {
         s.sampler = Sampler::Center;
         s.samples = 1;
-        s.lens_radius = 0.;
     }
 
     let total = Timer::new();
-    let (build_time, render_time, budget, frame) = {
+    let (build_time, render_time, budget, frame, aovframes) = {
         let mut world = world::take();
-        world.ambientcolor = s.ambient.into();
-        world.environmentuniform = o.env_sampling == "uniform";
+        world.environmentuniform = o.env_uniform;
         world.environmentcolor = s.background.into();
         world.environmenttex = s.environment;
         world.environmentscale = s.environment_scale;
         world.environmentrotation = s.environment_rotate_y.to_radians();
-        world.finish();
+        world.finish(o.bvh_midpoint);
 
         let mut frame = vec![Vec3::zero(); s.res.0 as usize * s.res.1 as usize].into_boxed_slice();
+        let mut aovframes = Vec::from_fn(aovs.len(), |_| {
+            vec![Vec3::zero(); s.res.0 as usize * s.res.1 as usize].into_boxed_slice()
+        });
         let basis = ScreenBasis::new_normalize(
             s.eye,
             s.lookat,
@@ -410,41 +414,44 @@ pub extern "C" fn rtWorldEnd() {
             let hslice = i..((i + step) as u32).min(res.1);
             let pixels = hslice.len() as u64 * (res.0 as u64);
 
-            let screen = match o.integrator {
+            match o.integrator {
                 Integrator::Whitted => {
-                    let whit = integrators::Whitted;
-                    let mut screen =
-                        Screen::create(&whit, s.sampler, seed, frame, &basis, res, hslice);
-                    screen.process(&whit, &world, s.max_depth);
-                    screen
+                    let whit = integrators::Whitted { ambient: s.ambient };
+                    let mut screen = Screen::create(&whit, s.sampler, seed, &basis, res, hslice);
+                    for i in 0..aovs.len() {
+                        screen.aov(&mut aovframes[i], &world, &aovs[i]);
+                    }
+                    screen.process(&mut frame, &world, s.max_depth);
                 }
                 Integrator::Cook => {
                     let cook = integrators::Cook {
+                        ambient: s.ambient,
                         lens_radius: s.lens_radius,
                         focus_distance: s.focus_distance,
                         ao_distance: s.ao_distance,
-                        light_samples,
+                        light_samples: o.light_samples,
                     };
-                    let mut screen =
-                        Screen::create(&cook, s.sampler, seed, frame, &basis, res, hslice);
-                    screen.process(&cook, &world, s.max_depth);
-                    screen
+                    let mut screen = Screen::create(&cook, s.sampler, seed, &basis, res, hslice);
+                    for i in 0..aovs.len() {
+                        screen.aov(&mut aovframes[i], &world, &aovs[i]);
+                    }
+                    screen.process(&mut frame, &world, s.max_depth);
                 }
                 Integrator::Kajiya => {
                     let kajiya = integrators::Kajiya {
                         lens_radius: s.lens_radius,
                         focus_distance: s.focus_distance,
-                        samplestrategy,
+                        samplestrategy: o.strategy,
                         max_depth: s.max_depth,
                     };
-                    let mut screen =
-                        Screen::create(&kajiya, s.sampler, seed, frame, &basis, res, hslice);
-                    screen.process(&kajiya, &world, s.max_depth);
-                    screen
+                    let mut screen = Screen::create(&kajiya, s.sampler, seed, &basis, res, hslice);
+                    for i in 0..aovs.len() {
+                        screen.aov(&mut aovframes[i], &world, &aovs[i]);
+                    }
+                    screen.process(&mut frame, &world, s.max_depth);
                 }
             };
 
-            frame = screen.write();
             budget.done(pixels);
             if budget.expired() {
                 break;
@@ -453,40 +460,66 @@ pub extern "C" fn rtWorldEnd() {
 
         let render_time = render.seconds();
         budget.finish();
-        (build_time, render_time, budget, frame)
+        (build_time, render_time, budget, frame, aovframes)
     };
 
-    /* The scene's tone map and exposure, unless the command line says
-     * otherwise; a debug image (--aov) is written as it is. */
-    let tonemap = if AOV {
-        "none".to_string()
-    } else if o.tonemap.is_empty() {
-        s.tonemap.clone()
-    } else {
-        o.tonemap.clone()
-    };
-    let exposure = if AOV {
-        0.0
-    } else if o.exposure_set {
-        o.exposure
-    } else {
-        s.exposure
-    };
-    let tint = if AOV { Vec3::one() } else { s.tint };
-    let vignette = if AOV { 0. } else { s.vignette };
-    write_image(
-        &crate::cmdline::image_path(&s.display),
+    let path = crate::cmdline::image_path(
+        &s.display,
+        o.out.clone(),
+        o.integrator,
+        o.strategy,
+        o.env_uniform,
+    );
+    for (i, aovframe) in aovframes.into_iter().enumerate() {
+        let path = format!("{}_{:?}", path, aovs[i]);
+        if o.pfm {
+            match image::write_pfm(&path, s.res.0 as _, s.res.1 as _, &aovframe) {
+                Ok(path) => println!("wrote {} ({} x {})", path, s.res.0, s.res.1),
+                Err(e) => eprintln!("image::write_pfm failed {}", e),
+            }
+        }
+        match write_srgb(
+            &path,
+            s.res.0 as _,
+            s.res.1 as _,
+            aovframe,
+            o.format,
+            &"none",
+            0.,
+            Vec3::one(),
+            0.,
+        ) {
+            Ok(path) => println!("wrote {} ({} x {})", path, s.res.0, s.res.1),
+            Err(e) => eprintln!("image::write_srgb failed {}", e),
+        };
+    }
+
+    if o.pfm {
+        match image::write_pfm(&path, s.res.0 as _, s.res.1 as _, &frame) {
+            Ok(path) => println!("wrote {} ({} x {})", path, s.res.0, s.res.1),
+            Err(e) => eprintln!("image::write_pfm failed {}", e),
+        }
+    }
+    if !o.tonemap.is_empty() {
+        s.tonemap = o.tonemap.clone()
+    }
+    if let Some(exposure) = o.exposure {
+        s.exposure = exposure
+    }
+    match image::write_srgb(
+        &path,
         s.res.0 as _,
         s.res.1 as _,
         frame,
-        o.pfm,
-        &tonemap,
-        exposure,
-        &o.format,
-        tint,
-        vignette,
-    );
-
+        o.format,
+        &s.tonemap,
+        s.exposure,
+        s.tint,
+        s.vignette,
+    ) {
+        Ok(path) => println!("wrote {} ({} x {})", path, s.res.0, s.res.1),
+        Err(e) => eprintln!("image::write_srgb failed {}", e),
+    };
     let scene_name = if !o.scene.is_empty() {
         o.scene.clone()
     } else {

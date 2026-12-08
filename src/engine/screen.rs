@@ -1,17 +1,19 @@
 use core::ops::Range;
 use rayon::iter::{
-    IntoParallelIterator, IntoParallelRefMutIterator, ParallelDrainRange, ParallelIterator,
+    IntoParallelIterator, IntoParallelRefIterator, IntoParallelRefMutIterator, ParallelDrainRange,
+    ParallelIterator,
 };
 use ultraviolet::{Vec3, Vec3x4};
+use wide::{f32x4, u32x4};
 
 use super::{integrators::Integrator, ray, wider, world};
-use crate::utils::samplers::AnySampler;
+use crate::{options::aov, utils::samplers::AnySampler};
 
 /// [(idxs, wghs, rays, spls)]
 type RayBuf = Vec<([u32; 4], Vec3x4, ray::Rayx4, [u64; 4])>;
 
-pub(crate) struct Screen {
-    frame: Box<[Vec3]>,
+pub(crate) struct Screen<'a, I> {
+    integrator: &'a I,
     samplers: Vec<AnySampler>,
     weight: f32,
 
@@ -56,30 +58,26 @@ impl ScreenBasis {
 }
 
 #[allow(private_bounds)] // integrator shouldn't be callable outside engine
-impl Screen {
+impl<'a, I: Integrator> Screen<'a, I> {
     /// Arguments:
-    /// - frame: persistent frame
     /// - basis: worldpsace camera basis
     /// - res: (width, height, sqrt(samples))
     /// - hslice: range of heights
-    pub fn create<I: Integrator>(
-        integrator: &I,
+    pub fn create(
+        integrator: &'a I,
         sampler: crate::options::Sampler,
         seed: u64,
-        frame: Box<[Vec3]>,
         basis: &ScreenBasis,
         res: (u32, u32, u32),
         hslice: Range<u32>,
     ) -> Self {
         debug_assert!(hslice.end <= res.1);
         debug_assert!((res.0 * hslice.len() as u32 * res.2 * res.2) % 4 == 0);
-        debug_assert_eq!(frame.len() as u32, res.0 * res.1);
 
         let y0 = hslice.start;
         let spp = (res.2 * res.2) as _;
         let sppx4 = (res.2 * res.2).into();
-        let onex4 = 1.into();
-        let (raysone, samplers): (Vec<_>, Vec<_>) = wider::trirangex4(res.0, hslice, res.2 * res.2)
+        let (raysone, samplers): (_, Vec<_>) = wider::trirangex4(res.0, hslice, res.2 * res.2)
             .into_par_iter()
             .map(|[x, y, n]| {
                 let mut spls = {
@@ -95,7 +93,7 @@ impl Screen {
                         (y * res.0 + x).into(),
                         Vec3x4::one(),
                         integrator.screenray(basis, res, x, y, n, spls.each_mut()),
-                        (((y - y0) * res.0 + x).mul_widen(sppx4) + n.mul_widen(onex4)).into(),
+                        (((y - y0) * res.0 + x).mul_widen(sppx4) + n.mul_widen(u32x4::ONE)).into(),
                     ),
                     spls,
                 )
@@ -103,7 +101,7 @@ impl Screen {
             .unzip();
 
         Self {
-            frame,
+            integrator,
             samplers: samplers.into_flattened(),
             weight: ((res.2 * res.2) as f32).recip(),
             raysone,
@@ -111,25 +109,15 @@ impl Screen {
         }
     }
 
-    pub fn process<I: Integrator>(&mut self, integrator: &I, world: &world::World, max_depth: u16) {
-        #[cfg(any(
-            feature = "aovraydir",
-            feature = "aovdepth",
-            feature = "aovnormal",
-            feature = "aovalbedo"
-        ))]
-        {
-            self._aov(world);
-            return;
-        }
+    pub fn process(&mut self, frame: &mut [Vec3], world: &world::World, max_depth: u16) {
         for depth in (0..=max_depth).step_by(2) {
             Self::_pass(
-                integrator,
-                &mut self.frame,
+                self.integrator,
                 &self.samplers,
-                self.weight,
                 &mut self.raysone,
                 &mut self.raystwo,
+                self.weight,
+                frame,
                 world,
                 depth,
                 depth == max_depth,
@@ -138,12 +126,12 @@ impl Screen {
                 break;
             }
             Self::_pass(
-                integrator,
-                &mut self.frame,
+                self.integrator,
                 &self.samplers,
-                self.weight,
                 &mut self.raystwo,
                 &mut self.raysone,
+                self.weight,
+                frame,
                 world,
                 depth + 1,
                 depth + 1 == max_depth,
@@ -154,24 +142,20 @@ impl Screen {
         }
     }
 
-    pub fn write(self) -> Box<[Vec3]> {
-        self.frame
-    }
-
-    fn _pass<I: Integrator>(
+    fn _pass(
         integrator: &I,
-        frame: &mut [Vec3],
         samplers: &[AnySampler],
-        weight: f32,
         src: &mut RayBuf,
         dst: &mut RayBuf,
+        weight: f32,
+        frame: &mut [Vec3],
         world: &world::World,
         depth: u16,
         last_pass: bool,
     ) {
         debug_assert!(!src.is_empty() && dst.is_empty());
 
-        // Process Intersections
+        // Process Intersections (idempotent)
         src.par_iter_mut()
             .for_each(|(_, _, rays, _)| world.intersect(rays, depth));
 
@@ -235,52 +219,109 @@ impl Screen {
         println!("screen: children {}", dst.len());
     }
 
-    #[allow(unused_variables, unused_mut)]
-    fn _aov(&mut self, world: &world::World) {
+    pub fn aov(&mut self, frame: &mut [Vec3], world: &world::World, aov: &aov::AOV) {
+        // Process Intersections (idempotent)
         self.raysone
             .par_iter_mut()
             .for_each(|(_, _, rays, _)| world.intersect(rays, 0));
-        self.raysone.iter_mut().for_each(|(idxs, _, rays, _)| {
-            let mut out = [Vec3::zero(); 4];
-            #[cfg(feature = "aovraydir")]
-            {
-                out = (f32x4::HALF * rays.dir + Vec3x4::broadcast(f32x4::HALF)).into();
-            }
-            #[cfg(feature = "aovdepth")]
-            {
-                if let Some(hits) = rays.get() {
-                    out = Vec3x4::broadcast(hits.t.cmp_gt(0.).blend(hits.t.recip(), f32x4::ZERO))
-                        .into();
-                }
-            }
-            #[cfg(feature = "aovnormal")]
-            {
-                if let Some(hits) = rays.get() {
-                    out = (f32x4::HALF * hits.norm + Vec3x4::broadcast(f32x4::HALF)).into();
-                }
-            }
-            #[cfg(feature = "aovalbedo")]
-            {
-                if let Some(hits) = rays.get() {
-                    let color: [Vec3; 4] = hits.color.into();
-                    let t = hits.t.as_array_ref();
-                    for i in 0..4 {
-                        if color[i].x.is_nan() && !t[i].is_nan() {
-                            out[i] = hits.material[i].as_deref().map_or(
-                                const { crate::api::RtMaterial::default_material().albedo },
-                                |m| m.prop.albedo,
-                            );
-                        } else {
-                            out[i] = color[i];
-                        }
+
+        // Run AOVs
+        let contribs = self
+            .raysone
+            .par_iter()
+            .map(|(idxs, _, rays, _)| {
+                let out: [Vec3; 4] = match aov {
+                    aov::AOV::WDIR => {
+                        (f32x4::HALF * rays.dir + Vec3x4::broadcast(f32x4::HALF)).into()
                     }
+                    aov::AOV::COLOR => rays.peek().map_or_default(|hits| {
+                        let hits: [_; 4] = hits.clone().into();
+                        let dirs: [_; 4] = rays.dir.into();
+                        core::array::from_fn(|i| {
+                            if hits[i].t.is_nan() {
+                                return Vec3::zero();
+                            }
+                            let hitcontext = world.context(dirs[i], &hits[i]);
+                            if hitcontext.color.x.is_nan() {
+                                hitcontext.material.prop.albedo
+                            } else {
+                                hitcontext.color
+                            }
+                        })
+                    }),
+                    aov::AOV::WNORM => rays.peek().map_or_default(|hits| {
+                        let hits: [_; 4] = hits.clone().into();
+                        let dirs: [_; 4] = rays.dir.into();
+                        core::array::from_fn(|i| {
+                            if hits[i].t.is_nan() {
+                                return Vec3::zero();
+                            }
+                            let hitcontext = world.context(dirs[i], &hits[i]);
+                            0.5 * hitcontext.wnorm + Vec3::broadcast(0.5)
+                        })
+                    }),
+                    aov::AOV::NORM => rays.peek().map_or_default(|hits| {
+                        let hits: [_; 4] = hits.clone().into();
+                        let dirs: [_; 4] = rays.dir.into();
+                        core::array::from_fn(|i| {
+                            if hits[i].t.is_nan() {
+                                return Vec3::zero();
+                            }
+                            let hitcontext = world.context(dirs[i], &hits[i]);
+                            0.5 * hitcontext.norm + Vec3::broadcast(0.5)
+                        })
+                    }),
+                    aov::AOV::T => rays.peek().map_or_default(|hits| {
+                        Vec3x4::broadcast(
+                            wide::CmpGt::cmp_gt(hits.t, 0.).blend(hits.t.recip(), f32x4::ZERO),
+                        )
+                        .into()
+                    }),
+                    aov::AOV::UV => rays.peek().map_or_default(|hits| {
+                        let hits: [_; 4] = hits.clone().into();
+                        let dirs: [_; 4] = rays.dir.into();
+                        core::array::from_fn(|i| {
+                            if hits[i].t.is_nan() {
+                                return Vec3::zero();
+                            }
+                            let hitcontext = world.context(dirs[i], &hits[i]);
+                            Vec3::new(hitcontext.uv.0, hitcontext.uv.1, 0.)
+                        })
+                    }),
+                    aov::AOV::SHADOW => todo!(),
+                    /*
+                    pub fn aov_shadow_color(unblocked: i32, lights: i32) -> [f32; 3] {
+                        let v = if lights > 0 {
+                            unblocked as f32 / lights as f32
+                        } else {
+                            0.0
+                        };
+                        [v, v, v]
+                    } */
+                    #[cfg(all(debug_assertions, feature = "bvh"))]
+                    aov::AOV::COST => todo!(),
+                    /*
+                    pub fn aov_cost_color(cost: i32) -> [f32; 3] {
+                        let v = cost as f32 / 512.0;
+                        [v, v, v]
+                    } */
+                };
+                (idxs, out)
+            })
+            .collect_vec_list();
+
+        // Write Colors
+        for contribs in contribs {
+            for (idxs, out) in contribs {
+                for i in 0..4 {
+                    frame[idxs[i] as usize] = out[i];
                 }
             }
-            for i in 0..4 {
-                self.frame[idxs[i] as usize] = out[i];
-            }
-        });
-        self.raysone.clear();
+        }
+
+        // Finish Pass
+        #[cfg(debug_assertions)]
+        println!("screen: aov {:?}", aov);
     }
 }
 

@@ -30,7 +30,7 @@ pub(super) trait Primitive {
 }
 
 pub(super) trait Light {
-    fn rayto(&self, pos: Vec3, uv: Vec2) -> super::ray::LightRay;
+    fn rayto(&self, pos: Vec3, depth: u16, uv: Vec2) -> super::ray::LightRay;
 
     // cookism
     fn cos_angular_radius(&self, p: Vec3) -> f32 {

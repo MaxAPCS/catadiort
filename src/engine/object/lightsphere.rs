@@ -5,7 +5,7 @@ use crate::engine::{ray, wider};
 use crate::utils::warp;
 
 impl Light for Sphere {
-    fn rayto(&self, wpos: Vec3, uv: Vec2) -> ray::LightRay {
+    fn rayto(&self, wpos: Vec3, depth: u16, uv: Vec2) -> ray::LightRay {
         let wcen = self.centroid();
         let wdir = wcen - wpos;
         let wdstsq = wider::mag_sq_d(wcen, wpos);
@@ -38,10 +38,16 @@ impl Light for Sphere {
             let t = hit.t;
             debug_assert!(t >= 0.);
 
-            let (_, matr) = self.context(wsdir, &hit).shade(1); // fixme use source depth + 1
+            let emission = if self.material.shades() {
+                let (_, matr) = self.context(wsdir, &hit).shade(depth);
+
+                matr.emission
+            } else {
+                self.material.prop.emission
+            };
 
             let densityinv = warp::uniform_cone_densityinv(one_minus_cos_theta_max);
-            ray::LightRay::new(wpos, wsdir, t, matr.emission, densityinv)
+            ray::LightRay::new(wpos, wsdir, t, emission, densityinv)
         } else {
             let wsend = wcen + warp::recenter(self.wrad * warp::sample_disk(uv).xyz(), -wdir);
 

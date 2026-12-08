@@ -64,6 +64,11 @@ impl Material {
         Self::new(None, None, RtMaterial::default())
     }
 
+    #[inline]
+    pub(super) fn shades(&self) -> bool {
+        self.shader.is_some()
+    }
+
     fn shade(&self, hitcontext: &HitContext, depth: u16) -> (Vec3, RtMaterial) {
         let mut matr = self.prop;
         if !hitcontext.color.x.is_nan() {
@@ -103,6 +108,11 @@ pub(crate) struct Cutout {
 }
 
 impl Cutout {
+    #[inline]
+    pub(super) fn cuts(&self) -> bool {
+        self.cutout.is_some()
+    }
+
     /// Returns: is surface present
     pub(super) fn cutout(&self, hitcontext: &HitContext, depth: u16) -> bool {
         let Some(shader) = self.cutout else {

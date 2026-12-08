@@ -30,6 +30,10 @@ void HallBench(void);
 void LoneMonk(void);
 void JunkShop(void);
 
+/* 5_AnimatedScenes/ */
+void Agent327Pinned(void);
+void SpriteFrightSnail(void);
+
 extern "C" const RtSceneEntry RT_SCENES_HW4[] = {
     /* 1_TestScenes/ */
     {"Ghost", Ghost, "test"},
@@ -47,5 +51,8 @@ extern "C" const RtSceneEntry RT_SCENES_HW4[] = {
     {"HallBench", HallBench, "hero"},
     {"LoneMonk", LoneMonk, "hero"},
     {"JunkShop", JunkShop, "hero"},
+    /* 5_AnimatedScenes/ */
+    {"Agent327Pinned", Agent327Pinned, "animated"},
+    {"SpriteFrightSnail", SpriteFrightSnail, "animated"},
     {NULL, NULL, NULL}
 };

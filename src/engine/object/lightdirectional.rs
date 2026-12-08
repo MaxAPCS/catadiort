@@ -10,7 +10,7 @@ pub struct DirectionalLight {
 
 impl Light for DirectionalLight {
     #[inline]
-    fn rayto(&self, pos: Vec3, _: Vec2) -> LightRay {
+    fn rayto(&self, pos: Vec3, _: u16, _: Vec2) -> LightRay {
         LightRay::new_delta(pos, -self.dir, f32::INFINITY, self.irradiance)
     }
 }

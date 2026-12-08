@@ -18,7 +18,7 @@ Two images or two folders: the RMSE over the pixel values clamped to
 [0, 1] (8-bit sRGB values scaled to [0, 1] for a PNG, the linear floats
 for a PFM), PASS when it is at most the image's threshold (below: 0.02
 for HW2's whitted images; 0.002 for HW3's cook images and HW4's kajiya
-images, 0.01 for Aliasing and the hero scenes), and, for an image that
+images, 0.01 for Aliasing, the hero scenes and the animated scenes), and, for an image that
 fails, a difference image beside it, <name>_diff.png: the largest
 channel difference, four times brighter, so a difference of a quarter
 is white. The benchmark uses the same function.
