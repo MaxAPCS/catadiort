@@ -105,8 +105,7 @@ impl WorldBuilder {
         let bvhs: Vec<_> = self
             .meshtris
             .into_par_iter()
-            .enumerate()
-            .map(|(id, (_, m))| Arc::new(BVH::create(id as _, m, bvh_midpoint)))
+            .map(|(_, m)| Arc::new(BVH::create(m, bvh_midpoint)))
             .collect();
 
         let meshes = self
@@ -160,11 +159,11 @@ impl WorldBuilder {
             #[cfg(not(feature = "bvh"))]
             meshes,
             #[cfg(feature = "bvh")]
-            BVH::create(u32::MAX, meshes, bvh_midpoint),
+            BVH::create(meshes, bvh_midpoint),
             #[cfg(not(feature = "bvh"))]
             self.spheres,
             #[cfg(feature = "bvh")]
-            BVH::create(u32::MAX, self.spheres.into_boxed_slice(), bvh_midpoint),
+            BVH::create(self.spheres.into_boxed_slice(), bvh_midpoint),
         )
     }
 

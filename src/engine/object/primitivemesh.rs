@@ -177,7 +177,7 @@ impl Primitive for Mesh {
         }
     }
 
-    fn context(&self, dir: Vec3, hit: &ray::Hit) -> HitContext {
+    fn context<'a>(&'a self, dir: Vec3, hit: &ray::Hit) -> HitContext<'a> {
         #[cfg(not(feature = "bvh"))]
         let hitcontext =
             self.tris[hit.prim as usize].context(self.wotrans.transform_vec3(dir), hit);
@@ -196,7 +196,7 @@ impl Primitive for Mesh {
                 self.owtrans_dual.transform_vec3(hitcontext.wtang.1),
             ),
             color: hitcontext.color,
-            properties: self.properties.clone(),
+            properties: &self.properties,
         }
     }
 }
@@ -397,7 +397,7 @@ impl Primitive for Tri {
         })
     }
 
-    fn context(&self, dir: Vec3, hit: &ray::Hit) -> HitContext {
+    fn context(&self, dir: Vec3, hit: &ray::Hit) -> HitContext<'static> {
         let bc = hit.bc;
         HitContext {
             wpos: Vec3::broadcast(f32::NAN),
@@ -415,7 +415,7 @@ impl Primitive for Tri {
             color: self
                 .colors()
                 .map_or(Vec3::broadcast(f32::NAN), |colors| trilerp(bc, colors)),
-            properties: Arc::new(Properties::default()),
+            properties: Properties::default(),
         }
     }
 }
@@ -548,7 +548,7 @@ where
            norm: norm[i],
            wtang: self.otang,
            color: color[i],
-           material: Arc::new(Material::default()),
+           material: Material::default(),
        })
    }
 */

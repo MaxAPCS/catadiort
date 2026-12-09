@@ -115,7 +115,7 @@ impl Light for MeshLight {
             hit.norm = self.owtrans_dual.transform_vec3(hit.norm).normalized();
             hit.wtang.0 = self.owtrans_dual.transform_vec3(hit.wtang.0);
             hit.wtang.1 = self.owtrans_dual.transform_vec3(hit.wtang.1);
-            hit.properties = self.properties.clone();
+            hit.properties = &self.properties;
             if !self.properties.cutout(&hit, u16::MAX) {
                 return ray::LightRay::empty();
             }

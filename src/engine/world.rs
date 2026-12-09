@@ -122,20 +122,24 @@ impl World {
             return Vec3x4::zero();
         }
         if self.environmenttex < 0 {
-            return Vec3x4::splat(self.environmentcolor);
+            return Vec3x4::blend(
+                dir.x.is_nan(),
+                Vec3x4::zero(),
+                Vec3x4::splat(self.environmentcolor),
+            );
         }
         let (u, v) = object::Sphere::bcx4(dir.rotated_by(Rotor3x4::from_rotation_xz(
             f32x4::splat(self.environmentrotation),
         )));
         let (u, v) = (u.as_array_ref(), v.as_array_ref());
+        let mask = dir.x.as_array_ref();
         let tex = Vec4x4::from(core::array::from_fn(|i| {
+            if mask[i].is_nan() {
+                return ultraviolet::Vec4::zero();
+            }
             texture::lookup_lat_long(self.environmenttex, u[i], v[i])
         }));
-        Vec3x4::blend(
-            dir.x.is_nan(),
-            Vec3x4::zero(),
-            tex.xyz() * tex.w * f32x4::splat(self.environmentscale),
-        )
+        tex.xyz() * tex.w * f32x4::splat(self.environmentscale)
     }
 
     #[inline]
@@ -315,7 +319,7 @@ impl World {
     pub(super) fn env_densityinv(&self, rdir: Vec3) -> f32 {
         self.environmentlight
             .as_ref()
-            .map_or_default(|l| l.densityinv(rdir) * self.numlights)
+            .map_or(f32::NAN, |l| l.densityinv(rdir) * self.numlights)
     }
 
     pub(super) fn light_densityinv(
@@ -383,7 +387,7 @@ impl World {
     }
 
     #[cfg(not(feature = "bvh"))]
-    pub(super) fn context(&self, dir: Vec3, hit: &ray::Hit) -> HitContext {
+    pub(super) fn context<'a>(&'a self, dir: Vec3, hit: &ray::Hit) -> HitContext<'a> {
         let prim = hit.prim as usize;
         if hit.tri == u32::MAX {
             self.spheres[prim].context(dir, hit)
@@ -395,7 +399,7 @@ impl World {
         }
     }
     #[cfg(feature = "bvh")]
-    pub(super) fn context(&self, dir: Vec3, hit: &ray::Hit) -> HitContext {
+    pub(super) fn context<'a>(&'a self, dir: Vec3, hit: &ray::Hit) -> HitContext<'a> {
         if hit.tri == u32::MAX {
             self.spheres.context(dir, hit)
         } else {

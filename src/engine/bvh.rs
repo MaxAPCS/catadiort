@@ -14,38 +14,25 @@ const BOX_PAD: f32 = 1.0 + 4.0 * f32::EPSILON;
 const NUM_BINS: usize = 16;
 
 pub(crate) struct BVH<P: Primitive> {
-    id: u32,
     pub primitives: Box<[P]>,
     nodes: Vec<Node>,
 }
 
 impl<P: Primitive + Send> BVH<P> {
-    pub fn create(id: u32, mut primitives: Box<[P]>, midpoint: bool) -> Self {
-        let len = primitives.len();
-        let mut nodes = Vec::with_capacity(len.saturating_mul(2));
+    pub fn create(mut primitives: Box<[P]>, midpoint: bool) -> Self {
+        let mut nodes = Vec::with_capacity(primitives.len().saturating_mul(2));
         if !primitives.is_empty() {
             let mut prim_geom: Box<[_]> = primitives
                 .par_iter_mut()
                 .map(|prim| (Bounds::from(prim.bounds()), prim.centroid()))
                 .collect();
-            Self::build(
-                &mut primitives,
-                &mut prim_geom,
-                &mut nodes,
-                0,
-                len,
-                midpoint,
-            );
+            Self::build(&mut primitives, &mut prim_geom, &mut nodes, 0, midpoint);
         }
         primitives
             .par_iter_mut()
             .enumerate()
             .for_each(|(id, p)| p.id(id as _));
-        Self {
-            id,
-            primitives,
-            nodes,
-        }
+        Self { primitives, nodes }
     }
 
     // TODO make parallel
@@ -54,55 +41,47 @@ impl<P: Primitive + Send> BVH<P> {
         prim_geom: &mut [(Bounds, Vec3)],
         nodes: &mut Vec<Node>,
         start: usize,
-        end: usize,
         midpoint: bool,
     ) -> u32 {
-        debug_assert!(start < end);
-
-        let mut full_bounds = Bounds::empty();
+        let mut bounds = Bounds::empty();
         let mut centroid_bounds = Bounds::empty();
-        for i in start..end {
-            full_bounds = full_bounds.union(prim_geom[i].0);
-            centroid_bounds = centroid_bounds.expand(prim_geom[i].1);
+        for prim_geom in prim_geom.iter() {
+            bounds = bounds.union(prim_geom.0);
+            centroid_bounds = centroid_bounds.expand(prim_geom.1);
         }
 
-        let leaves = end - start;
         let idx = nodes.len() as u32;
-        nodes.push(Node {
-            bounds: full_bounds,
-            kind: NodeKind::Leaf {
-                start: start as u32,
-                len: unsafe { NonZeroU32::new_unchecked(leaves as _) },
-            },
-        });
+        if primitives.len() <= LEAF_SIZE {
+            nodes.push(Node {
+                bounds,
+                kind: NodeKind::Leaf {
+                    start: start as u32,
+                    len: unsafe { NonZeroU32::new_unchecked(primitives.len() as _) },
+                },
+            });
+        } else {
+            let (axis, split) = split_primitive(primitives, prim_geom, &centroid_bounds, midpoint);
+            let primitives = primitives.split_at_mut(split);
+            let prim_geom = prim_geom.split_at_mut(split);
 
-        if leaves <= LEAF_SIZE {
-            return idx;
+            let lft = Self::build(primitives.0, prim_geom.0, nodes, start, midpoint);
+            let rgh = Self::build(primitives.1, prim_geom.1, nodes, start + split, midpoint);
+            debug_assert_eq!(lft, idx + 1);
+            nodes.push(Node {
+                bounds,
+                kind: NodeKind::Internal {
+                    rgh,
+                    axis: Axis::from(axis),
+                },
+            });
         }
-
-        let (axis, split) = split_primitive(
-            &mut primitives[start..end],
-            &mut prim_geom[start..end],
-            &centroid_bounds,
-            midpoint,
-        );
-
-        let lft = Self::build(primitives, prim_geom, nodes, start, start + split, midpoint);
-        let rgh = Self::build(primitives, prim_geom, nodes, start + split, end, midpoint);
-        debug_assert_eq!(lft, idx + 1);
-        nodes[idx as usize].kind = NodeKind::Internal {
-            rgh,
-            axis: Axis::from(axis),
-        };
         idx
     }
 }
 
 impl<P: Primitive> Primitive for BVH<P> {
     #[inline]
-    fn id(&mut self, id: u32) {
-        self.id = id;
-    }
+    fn id(&mut self, _id: u32) {}
 
     #[inline]
     fn bounds(&self) -> (Vec3, Vec3) {
@@ -182,7 +161,7 @@ impl<P: Primitive> Primitive for BVH<P> {
         }
     }
 
-    fn context(&self, dir: Vec3, &(mut hit): &ray::Hit) -> HitContext {
+    fn context<'a>(&'a self, dir: Vec3, &(mut hit): &ray::Hit) -> HitContext<'a> {
         let prim = hit.prim as usize;
         hit.prim = hit.tri;
         hit.tri = u32::MAX;

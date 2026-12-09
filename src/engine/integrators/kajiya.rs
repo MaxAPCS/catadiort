@@ -69,7 +69,10 @@ impl Integrator for Kajiya {
                         let rwdir: [_; 4] = rwdir.into();
                         let envdensityinv =
                             f32x4::from(rwdir.map(|rwdir| world.env_densityinv(rwdir)));
-                        Self::power_heuristicx4(envdensityinv, rdensityinv)
+                        envdensityinv.is_nan().blend(
+                            f32x4::ONE,
+                            Self::power_heuristicx4(envdensityinv, rdensityinv),
+                        )
                     } else {
                         f32x4::ZERO
                     },
@@ -100,7 +103,12 @@ impl Integrator for Kajiya {
                     1.
                 } else if self.samplestrategy.dobsdf() {
                     let envdensityinv = world.env_densityinv(rwdir[i]);
-                    Self::power_heuristic(envdensityinv, rdensityinv[i])
+                    if envdensityinv.is_nan() {
+                        // The environment is black
+                        1.
+                    } else {
+                        Self::power_heuristic(envdensityinv, rdensityinv[i])
+                    }
                 } else {
                     0.
                 };

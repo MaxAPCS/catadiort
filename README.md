@@ -1,4 +1,4 @@
-# ECE/CS 285 HW4: a path tracer
+# CMPSC285 ray / distributed / path tracer
 
 ## Builds
 `cargo build --release`

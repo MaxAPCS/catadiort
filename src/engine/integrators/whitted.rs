@@ -132,12 +132,14 @@ impl Integrator for Whitted {
                 let (fresnel, refractdir) =
                     refraction(hit.wdir, hit.norm, matr.ior, hit.wnorm.dot(hit.wdir) <= 0.);
                 let reflectdir = hit.wdir.reflected(hit.norm);
-                child(matr.specular * fresnel, reflectdir);
                 if !refractdir.x.is_nan() {
+                    child(matr.specular * fresnel, reflectdir);
                     child(
                         Vec3::broadcast(matr.transmission * (1. - fresnel)),
                         refractdir,
                     );
+                } else {
+                    child(Vec3::one(), reflectdir);
                 }
             }
         }
@@ -159,17 +161,17 @@ pub(super) fn refraction(dir: Vec3, norm: Vec3, object_ior: f32, entering: bool)
         return (0., dir);
     }
     let ndi = norm.dot(dir);
-    let eta = if entering {
-        MEDIUM_IOR / object_ior
+    let (eta, higher) = if entering {
+        (MEDIUM_IOR / object_ior, MEDIUM_IOR < object_ior)
     } else {
-        object_ior / MEDIUM_IOR
+        (object_ior / MEDIUM_IOR, object_ior < MEDIUM_IOR)
     };
     let k = 1.0 - eta * eta * (1.0 - ndi * ndi);
     (
         if k < 0. {
             1. // TIR
         } else {
-            schlick(if entering { -ndi } else { k.sqrt() }, object_ior)
+            schlick(if higher { -ndi } else { k.sqrt() }, object_ior)
         },
         dir.mul_add(Vec3::broadcast(eta), -(eta * ndi + k.sqrt()) * norm),
     )

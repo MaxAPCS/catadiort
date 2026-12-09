@@ -76,7 +76,7 @@ impl Primitive for Sphere {
                             norm: wnorm1,
                             wtang: Self::wtang(opos1),
                             color: Vec3::broadcast(f32::NAN),
-                            properties: self.properties.clone(),
+                            properties: &self.properties,
                         },
                         depth,
                     )
@@ -112,7 +112,7 @@ impl Primitive for Sphere {
                             norm: wnorm2,
                             wtang: Self::wtang(opos2),
                             color: Vec3::broadcast(f32::NAN),
-                            properties: self.properties.clone(),
+                            properties: &self.properties,
                         },
                         depth,
                     )
@@ -181,7 +181,7 @@ impl Primitive for Sphere {
         }
     }
 
-    fn context(&self, dir: Vec3, hit: &ray::Hit) -> HitContext {
+    fn context<'a>(&'a self, dir: Vec3, hit: &ray::Hit) -> HitContext<'a> {
         let opos = Self::opos(hit.bc);
         let wnorm = self.owtrans_dual.transform_vec3(opos).normalized();
         HitContext {
@@ -194,7 +194,7 @@ impl Primitive for Sphere {
             norm: wnorm,
             wtang: Self::wtang(opos),
             color: Vec3::broadcast(f32::NAN),
-            properties: self.properties.clone(),
+            properties: &self.properties,
         }
     }
 }
@@ -239,7 +239,7 @@ impl Sphere {
                         wtang: (ut[i], vt[i]),
                         uv: (u[i], v[i]),
                         color: Vec3::broadcast(f32::NAN),
-                        properties: self.properties.clone(),
+                        properties: &self.properties,
                     },
                     depth,
                 )

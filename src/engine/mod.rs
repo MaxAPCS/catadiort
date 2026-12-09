@@ -1,4 +1,3 @@
-use std::sync::Arc;
 use ultraviolet::Vec3;
 
 use crate::api::{RtCutoutFn, RtMaterial, RtShadeContext, RtShaderFn};
@@ -15,7 +14,7 @@ mod world;
 pub(crate) use screen::*;
 pub(crate) use world::*;
 
-pub(super) struct HitContext {
+pub(super) struct HitContext<'a> {
     wpos: Vec3,
     wdir: Vec3,
     wnorm: Vec3,
@@ -27,10 +26,10 @@ pub(super) struct HitContext {
     wtang: (Vec3, Vec3),
     color: Vec3,
 
-    properties: Arc<Properties>,
+    properties: &'a Properties,
 }
 
-impl HitContext {
+impl HitContext<'_> {
     #[inline]
     pub fn shade(&self, depth: u16) -> (Vec3, RtMaterial) {
         self.properties.shade(self, depth)
@@ -50,6 +49,7 @@ pub(crate) struct Properties {
 }
 
 impl Properties {
+    #[inline]
     pub(crate) const fn new(
         shader: RtShaderFn,
         shaderparams: Option<Box<[u8]>>,
@@ -66,14 +66,16 @@ impl Properties {
         }
     }
 
-    pub(crate) const fn default() -> Self {
-        Self {
+    #[inline]
+    pub(crate) const fn default() -> &'static Self {
+        static DEFAULT: Properties = Properties {
             shader: None,
             shaderparams: None,
             cutout: None,
             cutoutparams: None,
             material: RtMaterial::default(),
-        }
+        };
+        &DEFAULT
     }
 
     #[inline]
@@ -82,7 +84,7 @@ impl Properties {
     }
 
     fn shade(&self, hitcontext: &HitContext, depth: u16) -> (Vec3, RtMaterial) {
-        let mut matr = self.material;
+        let mut matr = hitcontext.properties.material;
         if !hitcontext.color.x.is_nan() {
             matr.albedo = hitcontext.color;
         };
@@ -121,6 +123,10 @@ impl Properties {
         let Some(shader) = self.cutout else {
             return true;
         };
+        let mut matr = hitcontext.properties.material;
+        if !hitcontext.color.x.is_nan() {
+            matr.albedo = hitcontext.color;
+        };
         let mut ctx = RtShadeContext {
             P: hitcontext.wpos,
             Po: hitcontext.opos,
@@ -137,7 +143,7 @@ impl Properties {
                 .cutoutparams
                 .as_ref()
                 .map_or(core::ptr::null(), |p| p.as_ptr().cast()),
-            m: hitcontext.properties.material,
+            m: matr,
         };
         unsafe { shader(&mut ctx) != 0 }
     }

@@ -1,5 +1,7 @@
 use ultraviolet::{Vec2, Vec3};
 
+use super::{HitContext, ray};
+
 mod lightdirectional;
 mod lightenvironment;
 mod lightmesh;
@@ -24,13 +26,13 @@ pub(super) trait Primitive {
     fn bounds(&self) -> (Vec3, Vec3);
     fn centroid(&self) -> Vec3;
 
-    fn obstruct(&self, ray: &mut super::ray::LightRay, depth: u16);
-    fn intersect(&self, rays: &mut super::ray::Rayx4, depth: u16);
-    fn context(&self, dir: Vec3, hit: &super::ray::Hit) -> super::HitContext;
+    fn obstruct(&self, ray: &mut ray::LightRay, depth: u16);
+    fn intersect(&self, rays: &mut ray::Rayx4, depth: u16);
+    fn context<'a>(&'a self, dir: Vec3, hit: &ray::Hit) -> HitContext<'a>;
 }
 
 pub(super) trait Light {
-    fn rayto(&self, pos: Vec3, depth: u16, uv: Vec2) -> super::ray::LightRay;
+    fn rayto(&self, pos: Vec3, depth: u16, uv: Vec2) -> ray::LightRay;
 
     // cookism
     fn cos_angular_radius(&self, p: Vec3) -> f32 {

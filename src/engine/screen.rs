@@ -179,9 +179,9 @@ impl<'a, I: Integrator> Screen<'a, I> {
                 ((idxs, contribs), idxchilds)
             })
             .collect_vec_list();
-        dst.reserve(dst_est.saturating_sub(dst.len()));
 
         // Write Colors, Collect Children
+        dst.reserve(dst_est.saturating_sub(dst.len()));
         let mut childaccum = ChildAccum::new();
         for output in outputs {
             for ((idxs, contribs), children) in output {
@@ -287,16 +287,6 @@ impl<'a, I: Integrator> Screen<'a, I> {
                             Vec3::new(hitcontext.uv.0, hitcontext.uv.1, 0.)
                         })
                     }),
-                    /*
-                    aov::AOV::SHADOW => todo!(),
-                    pub fn aov_shadow_color(unblocked: i32, lights: i32) -> [f32; 3] {
-                        let v = if lights > 0 {
-                            unblocked as f32 / lights as f32
-                        } else {
-                            0.0
-                        };
-                        [v, v, v]
-                    } */
                     #[cfg(all(debug_assertions, feature = "bvh"))]
                     aov::AOV::COST => todo!(),
                     /*
