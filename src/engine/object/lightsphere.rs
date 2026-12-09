@@ -19,7 +19,7 @@ impl Light for Sphere {
                 wpos,
                 wdir,
                 wdst as f32 - self.wrad,
-                ratio as f32 * core::f32::consts::PI * self.material.prop.emission,
+                ratio as f32 * core::f32::consts::PI * self.properties.material.emission,
             );
         }
 
@@ -38,12 +38,12 @@ impl Light for Sphere {
             let t = hit.t;
             debug_assert!(t >= 0.);
 
-            let emission = if self.material.shades() {
+            let emission = if self.properties.shades() {
                 let (_, matr) = self.context(wsdir, &hit).shade(depth);
 
                 matr.emission
             } else {
-                self.material.prop.emission
+                self.properties.material.emission
             };
 
             let densityinv = warp::uniform_cone_densityinv(one_minus_cos_theta_max);
@@ -58,7 +58,12 @@ impl Light for Sphere {
 
             let scale =
                 core::f32::consts::PI * (wdst as f32 / wsdst) * (wdstsq + wradsq) as f32 / wsdstsq;
-            ray::LightRay::new_delta(wpos, wsdir, wsdst, self.material.prop.emission * scale)
+            ray::LightRay::new_delta(
+                wpos,
+                wsdir,
+                wsdst,
+                self.properties.material.emission * scale,
+            )
         }
     }
 
@@ -73,7 +78,7 @@ impl Light for Sphere {
     }
 
     fn densityinv(&self, rpos: Vec3, _rdir: Vec3, _pos: Vec3, _norm: Vec3) -> f32 {
-        if !self.material.prop.emits() {
+        if !self.properties.material.emits() {
             return f32::NAN;
         }
         let wdstsq = wider::mag_sq_d(rpos, self.centroid());
@@ -89,6 +94,6 @@ impl Light for Sphere {
 }
 impl Sphere {
     pub fn islight(&self) -> bool {
-        self.material.prop.emits()
+        self.properties.material.emits()
     }
 }

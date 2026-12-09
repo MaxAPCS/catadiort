@@ -1,17 +1,19 @@
 #![cfg(feature = "bvh")]
+#![allow(private_bounds)]
 
 use core::num::NonZeroU32;
 use rayon::iter::{IndexedParallelIterator, IntoParallelRefMutIterator, ParallelIterator};
 use ultraviolet::{Vec3, Vec3x4};
 use wide::{CmpGe, CmpLe, f32x4};
 
-use super::{HitContext, Primitive, ray, wider};
+use super::object::{Light, Primitive};
+use super::{HitContext, ray, wider};
 
 const LEAF_SIZE: usize = 4;
 const BOX_PAD: f32 = 1.0 + 4.0 * f32::EPSILON;
 const NUM_BINS: usize = 16;
 
-pub(super) struct BVH<P: Primitive> {
+pub(crate) struct BVH<P: Primitive> {
     id: u32,
     pub primitives: Box<[P]>,
     nodes: Vec<Node>,
@@ -188,7 +190,7 @@ impl<P: Primitive> Primitive for BVH<P> {
     }
 }
 
-impl<P: Primitive + super::Light> BVH<P> {
+impl<P: Primitive + Light> BVH<P> {
     #[inline]
     pub fn light_densityinv(
         &self,

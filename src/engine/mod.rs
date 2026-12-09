@@ -4,15 +4,14 @@ use ultraviolet::Vec3;
 use crate::api::{RtCutoutFn, RtMaterial, RtShadeContext, RtShaderFn};
 
 #[cfg(feature = "bvh")]
-mod bvh;
+pub(crate) mod bvh;
 pub(crate) mod integrators;
-mod object;
+pub(crate) mod object;
 mod ray;
 mod screen;
 mod wider;
 mod world;
 
-pub(crate) use object::*;
 pub(crate) use screen::*;
 pub(crate) use world::*;
 
@@ -28,40 +27,53 @@ pub(super) struct HitContext {
     wtang: (Vec3, Vec3),
     color: Vec3,
 
-    material: Arc<Material>,
+    properties: Arc<Properties>,
 }
 
 impl HitContext {
     #[inline]
     pub fn shade(&self, depth: u16) -> (Vec3, RtMaterial) {
-        self.material.shade(self, depth)
+        self.properties.shade(self, depth)
     }
 }
 
-#[derive(Clone)]
-pub(crate) struct Material {
+pub(crate) struct Properties {
     /// Surface Shader Reference
     shader: RtShaderFn,
-    shaderparams: Option<Arc<[u8]>>,
+    shaderparams: Option<Box<[u8]>>,
 
-    pub prop: RtMaterial, // for api::world
+    /// Cutout Shader Reference
+    cutout: RtCutoutFn,
+    cutoutparams: Option<Box<[u8]>>,
+
+    material: RtMaterial,
 }
 
-impl Material {
+impl Properties {
     pub(crate) const fn new(
         shader: RtShaderFn,
-        shaderparams: Option<Arc<[u8]>>,
-        prop: RtMaterial,
+        shaderparams: Option<Box<[u8]>>,
+        cutout: RtCutoutFn,
+        cutoutparams: Option<Box<[u8]>>,
+        material: RtMaterial,
     ) -> Self {
         Self {
             shader,
             shaderparams,
-            prop,
+            cutout,
+            cutoutparams,
+            material,
         }
     }
 
     pub(crate) const fn default() -> Self {
-        Self::new(None, None, RtMaterial::default())
+        Self {
+            shader: None,
+            shaderparams: None,
+            cutout: None,
+            cutoutparams: None,
+            material: RtMaterial::default(),
+        }
     }
 
     #[inline]
@@ -70,7 +82,7 @@ impl Material {
     }
 
     fn shade(&self, hitcontext: &HitContext, depth: u16) -> (Vec3, RtMaterial) {
-        let mut matr = self.prop;
+        let mut matr = self.material;
         if !hitcontext.color.x.is_nan() {
             matr.albedo = hitcontext.color;
         };
@@ -98,16 +110,7 @@ impl Material {
         unsafe { shader(&mut ctx) };
         (ctx.N, ctx.m)
     }
-}
 
-#[derive(Clone)]
-pub(crate) struct Cutout {
-    /// Cutout Shader Reference
-    pub cutout: RtCutoutFn,
-    pub cutoutparams: Option<Arc<[u8]>>,
-}
-
-impl Cutout {
     #[inline]
     pub(super) fn cuts(&self) -> bool {
         self.cutout.is_some()
@@ -134,7 +137,7 @@ impl Cutout {
                 .cutoutparams
                 .as_ref()
                 .map_or(core::ptr::null(), |p| p.as_ptr().cast()),
-            m: hitcontext.material.prop,
+            m: hitcontext.properties.material,
         };
         unsafe { shader(&mut ctx) != 0 }
     }

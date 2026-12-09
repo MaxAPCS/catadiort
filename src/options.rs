@@ -195,17 +195,17 @@ pub enum Sampler {
     Sobol,
 }
 
-impl TryFrom<&str> for Sampler {
-    type Error = ();
+impl<'a> TryFrom<&'a str> for Sampler {
+    type Error = &'a str;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn try_from(value: &'a str) -> Result<Self, Self::Error> {
         Ok(match value {
             "center" => Self::Center,
             "independent" => Self::Independent,
             "stratified" => Self::Stratified,
             "halton" => Self::Halton,
             "sobol" => Self::Sobol,
-            _ => return Err(()),
+            _ => return Err(value),
         })
     }
 }
@@ -292,7 +292,7 @@ pub struct Options {
     /// --seed N [cook, kajiya]
     pub seed: u64,
     /// --lens R (-1: the scene's) [cook, kajiya]
-    pub lens: f32,
+    pub lens_radius: f32,
     /// --light-samples N [cook]
     pub light_samples: u16,
     /// --strategy mis|light|bsdf [kajiya]
@@ -351,7 +351,7 @@ impl Options {
             ambient: None,
             sampler: None,
             seed: 0,
-            lens: -1.,
+            lens_radius: -1.,
             light_samples: 1,
             strategy: SampleStrategy::default(),
             env_uniform: false,

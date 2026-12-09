@@ -2,13 +2,12 @@ use rayon::iter::{IntoParallelIterator, ParallelIterator};
 use std::sync::Arc;
 use ultraviolet::{Mat4, Vec2, Vec3};
 
-use super::{Light, primitivemesh::*};
-use crate::engine::{Cutout, Material, Primitive, integrators::RECAST_EPSILON, ray};
+use super::{Light, Primitive, primitivemesh::*};
+use crate::engine::{Properties, integrators::RECAST_EPSILON, ray};
 use crate::utils::{hashing::ONE_MINUS_EPSILON, warp};
 
 pub struct MeshLight {
-    cutout: Cutout,
-    material: Arc<Material>,
+    properties: Arc<Properties>,
 
     /// World to Object Transform
     wotrans: Mat4,
@@ -46,7 +45,7 @@ impl Light for MeshLight {
                     rwpos,
                     dir,
                     dst - self.wrad,
-                    self.material.prop.emission * twarea * (1. / 4.) / dst_sq,
+                    self.properties.material.emission * twarea * (1. / 4.) / dst_sq,
                 );
             } else {
                 // Plane Light
@@ -55,7 +54,7 @@ impl Light for MeshLight {
                     rwpos,
                     dir,
                     dst - RECAST_EPSILON / cos,
-                    self.material.prop.emission * twarea * cos.max(0.) / dst_sq,
+                    self.properties.material.emission * twarea * cos.max(0.) / dst_sq,
                 );
             }
         }
@@ -98,7 +97,7 @@ impl Light for MeshLight {
         let odst = odir.mag();
         let odir = odir / odst;
 
-        let emission = if self.cutout.cuts() || self.material.shades() {
+        let emission = if self.properties.cuts() || self.properties.shades() {
             let mut hit = sotri.context(
                 odir,
                 &ray::Hit {
@@ -116,15 +115,15 @@ impl Light for MeshLight {
             hit.norm = self.owtrans_dual.transform_vec3(hit.norm).normalized();
             hit.wtang.0 = self.owtrans_dual.transform_vec3(hit.wtang.0);
             hit.wtang.1 = self.owtrans_dual.transform_vec3(hit.wtang.1);
-            hit.material = self.material.clone();
-            if !self.cutout.cutout(&hit, u16::MAX) {
+            hit.properties = self.properties.clone();
+            if !self.properties.cutout(&hit, u16::MAX) {
                 return ray::LightRay::empty();
             }
             let (_, matr) = hit.shade(depth);
 
             matr.emission
         } else {
-            self.material.prop.emission
+            self.properties.material.emission
         };
 
         let densityinv = twarea * cos / wdst2;
@@ -148,7 +147,7 @@ impl Light for MeshLight {
 }
 impl MeshLight {
     pub fn from_emissive(triangles: Arc<[Tri]>, meshref: &MeshReference) -> Option<Self> {
-        if !meshref.material.prop.emits() || triangles.is_empty() {
+        if !meshref.properties.material.emits() || triangles.is_empty() {
             return None;
         }
 
@@ -197,8 +196,7 @@ impl MeshLight {
             .sqrt();
 
         Some(Self {
-            cutout: meshref.cutout.clone(),
-            material: meshref.material.clone(),
+            properties: meshref.properties.clone(),
 
             wotrans,
             owtrans,

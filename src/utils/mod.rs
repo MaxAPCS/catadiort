@@ -9,7 +9,7 @@ pub mod texture;
 pub mod timer;
 pub mod warp;
 
-pub fn factor(n: u16) -> u16 {
+pub fn factor(n: u32) -> u32 {
     let mut factor = 1;
     for x in (2..=n.isqrt()).rev() {
         if n % x == 0 {

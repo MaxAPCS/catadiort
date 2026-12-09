@@ -1,248 +1,109 @@
-use rayon::iter::{IndexedParallelIterator, ParallelDrainRange, ParallelIterator};
-use std::sync::Arc;
-use ultraviolet::{Mat4, Rotor3, Rotor3x4, Vec2, Vec3, Vec3x4, Vec4x4};
+use ultraviolet::{Rotor3, Rotor3x4, Vec2, Vec3, Vec3x4, Vec4x4};
 use wide::f32x4;
 
 #[cfg(feature = "bvh")]
 use super::bvh::BVH;
-use super::{Cutout, HitContext, Light, Material, Primitive, object, ray};
+use super::object::{self, Light, Primitive};
+use super::{HitContext, ray};
 use crate::utils::{self, samplers, texture};
 
 pub(crate) const MEDIUM_IOR: f32 = 1.0;
 
 pub(crate) struct World {
-    pub directionallights: Vec<object::DirectionalLight>,
-    pub environmentlight: Option<object::EnvironmentLight>,
-    pub pointlights: Vec<object::PointLight>,
-    pub spotlights: Vec<object::SpotLight>,
+    numlights: f32,
 
-    meshtris: Vec<(u64, Box<[object::Tri]>)>,
-    meshinstances: Vec<object::MeshReference>,
+    directionallights: Vec<object::DirectionalLight>,
+    pointlights: Vec<object::PointLight>,
+    spotlights: Vec<object::SpotLight>,
+
+    environmentlight: Option<object::EnvironmentLight>,
+    environmentcolor: Vec3,
+    environmenttex: i32,
+    environmentscale: f32,
+    environmentrotation: f32,
+
     meshlightidxs: Vec<usize>,
-    meshlights: Vec<(u64, Option<object::MeshLight>)>,
+    meshlights: Vec<Option<object::MeshLight>>,
     #[cfg(not(feature = "bvh"))]
     meshes: Vec<object::Mesh>,
     #[cfg(feature = "bvh")]
-    meshbvh: Option<BVH<object::Mesh>>,
+    meshes: BVH<object::Mesh>,
 
     spherelightidxs: Vec<usize>,
+    #[cfg(not(feature = "bvh"))]
     spheres: Vec<object::Sphere>,
     #[cfg(feature = "bvh")]
-    spherebvh: Option<BVH<object::Sphere>>,
-
-    pub environmentuniform: bool,
-    pub environmentcolor: Vec3,
-    pub environmenttex: i32,
-    pub environmentscale: f32,
-    pub environmentrotation: f32,
+    spheres: BVH<object::Sphere>,
 }
 
 impl World {
     #[inline]
-    pub const fn empty() -> Self {
-        Self {
-            directionallights: Vec::new(),
-            environmentlight: None,
-            pointlights: Vec::new(),
-            spotlights: Vec::new(),
-
-            meshtris: Vec::new(),
-            meshinstances: Vec::new(),
-            meshlightidxs: Vec::new(),
-            meshlights: Vec::new(),
-            #[cfg(not(feature = "bvh"))]
-            meshes: Vec::new(),
-            #[cfg(feature = "bvh")]
-            meshbvh: None,
-
-            spherelightidxs: Vec::new(),
-            spheres: Vec::new(),
-            #[cfg(feature = "bvh")]
-            spherebvh: None,
-
-            environmentuniform: false,
-            environmentcolor: Vec3::broadcast(0.),
-            environmenttex: -1,
-            environmentscale: 1.,
-            environmentrotation: 0.,
-        }
-    }
-
-    pub fn sphere_create(&mut self, owtrans: Mat4, cutout: Cutout, material: Arc<Material>) {
-        self.spheres.push(object::Sphere::create(
-            self.spheres.len() as _,
-            owtrans,
-            cutout,
-            material,
-        ));
-    }
-
-    pub fn mesh_create(
-        &mut self,
-        hash: u64,
-        owtrans: Mat4,
-        cutout: Cutout,
-        material: Arc<Material>,
-        triangles: Box<[object::Tri]>,
-    ) {
-        self.meshinstances.push(object::MeshReference {
-            owtrans,
-            cutout,
-            material,
-            triref: self.meshtris.len(),
-        });
-        self.meshtris.push((hash, triangles));
-    }
-
-    pub fn mesh_instance(
-        &mut self,
-        hash: u64,
-        owtrans: Mat4,
-        cutout: &Cutout,
-        material: Arc<Material>,
-    ) -> bool {
-        let Some(triref) = self.meshtris.iter().position(|mt| mt.0 == hash) else {
-            return false;
-        };
-        self.meshinstances.push(object::MeshReference {
-            owtrans,
-            cutout: cutout.clone(),
-            material,
-            triref,
-        });
-        true
-    }
-
-    /// Build acceleration structures, emissive lights
-    pub fn finish(&mut self, bvh_midpoint: bool) {
-        self.environmentlight = if self.environmenttex >= 0 {
-            texture::with_texture(self.environmenttex, |envtex| {
-                envtex.map(|envtex| {
-                    if self.environmentuniform {
-                        object::EnvironmentLight::new_uniform(
-                            envtex.into(),
-                            self.environmentscale,
-                            self.environmentrotation,
-                        )
-                    } else {
-                        object::EnvironmentLight::new_importance(
-                            envtex.into(),
-                            self.environmentscale,
-                            self.environmentrotation,
-                        )
-                    }
-                })
-            })
-        } else if self.environmentcolor != Vec3::zero() {
-            Some(object::EnvironmentLight::new_color(self.environmentcolor))
-        } else {
-            None
-        };
-        for meshref in &self.meshinstances {
-            let (hash, triangles) = &self.meshtris[meshref.triref];
-            match self.meshlights.iter().position(|(h, _)| h == hash) {
-                Some(instance) if let Some(instance) = self.meshlights[instance].1.as_ref() => {
-                    self.meshlights.push((
-                        *hash,
-                        object::MeshLight::from_emissive(instance.otris.clone(), &meshref),
-                    ));
-                }
-                _ => self.meshlights.push((
-                    *hash,
-                    object::MeshLight::from_emissive(triangles.clone().into(), &meshref),
-                )),
-            };
-        }
-
-        #[cfg(not(feature = "bvh"))]
-        let tris: Vec<Arc<[_]>> = self.meshtris.drain(..).map(|(_, m)| Arc::from(m)).collect();
+    pub fn new(
+        directionallights: Vec<object::DirectionalLight>,
+        pointlights: Vec<object::PointLight>,
+        spotlights: Vec<object::SpotLight>,
+        environmentlight: Option<object::EnvironmentLight>,
+        environmentcolor: Vec3,
+        environmenttex: i32,
+        environmentscale: f32,
+        environmentrotation: f32,
+        mut meshlights: Vec<Option<object::MeshLight>>,
+        #[cfg(not(feature = "bvh"))] meshes: Vec<object::Mesh>,
+        #[cfg(feature = "bvh")] meshes: BVH<object::Mesh>,
+        #[cfg(not(feature = "bvh"))] spheres: Vec<object::Sphere>,
+        #[cfg(feature = "bvh")] spheres: BVH<object::Sphere>,
+    ) -> Self {
         #[cfg(feature = "bvh")]
-        let bvhs: Vec<_> = self
-            .meshtris
-            .par_drain(..)
-            .enumerate()
-            .map(|(id, (_, m))| Arc::new(BVH::create(id as _, m, bvh_midpoint)))
+        let meshlights: Vec<_> = meshes
+            .primitives
+            .iter()
+            .map(|m| meshlights[m.oid as usize].take())
             .collect();
-        let meshes = self
-            .meshinstances
-            .par_drain(..)
-            .enumerate()
-            .map(|(id, meshref)| {
-                let triref = meshref.triref;
-                object::Mesh::create(
-                    id as _,
-                    meshref,
-                    #[cfg(not(feature = "bvh"))]
-                    tris[triref].clone(),
-                    #[cfg(feature = "bvh")]
-                    bvhs[triref].clone(),
-                )
-            })
-            .collect();
-        #[cfg(not(feature = "bvh"))]
-        {
-            self.meshes = meshes;
-            self.spherelightidxs = self
-                .spheres
-                .iter()
-                .enumerate()
-                .filter_map(|(i, l)| if l.islight() { Some(i) } else { None })
-                .collect();
-        }
-        #[cfg(feature = "bvh")]
-        {
-            self.meshbvh = Some(BVH::create(u32::MAX, meshes, bvh_midpoint));
-            self.spherebvh = Some(BVH::create(
-                u32::MAX,
-                core::mem::take(&mut self.spheres).into_boxed_slice(),
-                bvh_midpoint,
-            ));
-            let mut old: Vec<_> = core::mem::take(&mut self.meshlights);
-            self.meshlights = self
-                .meshbvh
-                .as_ref()
-                .unwrap()
-                .primitives
-                .iter()
-                .map(|m| core::mem::take(&mut old[m.oid as usize]))
-                .collect();
-            self.spherelightidxs = self
-                .spherebvh
-                .as_ref()
-                .unwrap()
-                .primitives
-                .iter()
-                .enumerate()
-                .filter_map(|(i, l)| if l.islight() { Some(i) } else { None })
-                .collect();
-        }
-        self.meshlightidxs = self
-            .meshlights
+        let meshlightidxs: Vec<usize> = meshlights
             .iter()
             .enumerate()
-            .filter_map(|(i, (_, l))| if l.is_some() { Some(i) } else { None })
+            .filter_map(|(i, l)| if l.is_some() { Some(i) } else { None })
             .collect();
-    }
 
-    #[inline]
-    fn spherelights(&self) -> impl IntoIterator<Item = &object::Sphere> {
         #[cfg(not(feature = "bvh"))]
-        let spheres = &self.spheres;
+        let spherelightidxs: Vec<usize> = spheres
+            .iter()
+            .enumerate()
+            .filter_map(|(i, l)| if l.islight() { Some(i) } else { None })
+            .collect();
         #[cfg(feature = "bvh")]
-        let spheres = &self.spherebvh.as_ref().unwrap().primitives;
-        self.spherelightidxs.iter().map(move |&li| &spheres[li])
-    }
+        let spherelightidxs: Vec<usize> = spheres
+            .primitives
+            .iter()
+            .enumerate()
+            .filter_map(|(i, l)| if l.islight() { Some(i) } else { None })
+            .collect();
 
-    #[inline]
-    fn meshlights(&self) -> impl IntoIterator<Item = &object::MeshLight> {
-        self.meshlightidxs.iter().map(move |&li| {
-            self.meshlights[li]
-                .1
-                .as_ref()
-                .expect("World::meshlights called before finish")
-        })
+        Self {
+            numlights: (directionallights.len()
+                + pointlights.len()
+                + spotlights.len()
+                + meshlightidxs.len()
+                + spherelightidxs.len()
+                + if environmentlight.is_some() { 1 } else { 0 }) as f32,
+            directionallights,
+            pointlights,
+            spotlights,
+            meshlightidxs,
+            meshlights,
+            meshes,
+            spherelightidxs,
+            spheres,
+            environmentlight,
+            environmentcolor,
+            environmenttex,
+            environmentscale,
+            environmentrotation,
+        }
     }
+}
 
+impl World {
     pub(super) fn sample_environment(&self, dir: Vec3) -> Vec3 {
         if dir.x.is_nan() {
             return Vec3::zero();
@@ -276,22 +137,23 @@ impl World {
             tex.xyz() * tex.w * f32x4::splat(self.environmentscale),
         )
     }
-}
 
-impl World {
     #[inline]
-    pub(super) fn num_lights(&self, samples: usize) -> usize {
-        self.pointlights.len()
-            + self.directionallights.len()
-            + self.spotlights.len()
-            + (self.spherelightidxs.len()
-                + self.meshlightidxs.len()
-                + if self.environmentlight.is_some() {
-                    1
-                } else {
-                    0
-                })
-                * samples
+    fn spherelights(&self) -> impl IntoIterator<Item = &object::Sphere> {
+        #[cfg(not(feature = "bvh"))]
+        let spheres = &self.spheres;
+        #[cfg(feature = "bvh")]
+        let spheres = &self.spheres.primitives;
+        self.spherelightidxs.iter().map(move |&li| &spheres[li])
+    }
+
+    #[inline]
+    fn meshlights(&self) -> impl IntoIterator<Item = &object::MeshLight> {
+        self.meshlightidxs.iter().map(move |&li| {
+            self.meshlights[li]
+                .as_ref()
+                .expect("World::meshlights called with invalid meshlightidxs")
+        })
     }
 
     pub(super) fn shadowrays(&self, point: Vec3) -> impl Iterator<Item = ray::LightRay> {
@@ -329,8 +191,21 @@ impl World {
         uv: &samplers::AnySampler,
         samples: u16,
     ) -> Vec<(ray::LightRay, f32)> {
-        let mut out = Vec::with_capacity(self.num_lights(samples as _));
+        let mut out = Vec::with_capacity(
+            self.pointlights.len()
+                + self.directionallights.len()
+                + self.spotlights.len()
+                + (self.spherelightidxs.len()
+                    + self.meshlightidxs.len()
+                    + if self.environmentlight.is_some() {
+                        1
+                    } else {
+                        0
+                    })
+                    * samples as usize,
+        );
         let samplesinv = (samples as f32).recip();
+        let samples = samples as u32;
         let n = utils::factor(samples);
         let m = samples / n;
         if let Some(l) = &self.environmentlight {
@@ -397,49 +272,50 @@ impl World {
     }
 
     pub(super) fn brightray(&self, point: &Vec3, depth: u16, idx: f32, uv: Vec2) -> ray::LightRay {
-        let n = self.num_lights(1);
-        if n == 0 {
-            return ray::LightRay::empty();
-        }
-
-        let idx = ((idx * n as f32).floor() as usize).min(n - 1);
+        let idx = (idx * self.numlights).floor().min(self.numlights - 1.) as usize;
         let mut i = 0;
         for l in self.pointlights.iter() {
             if idx == i {
-                return l.rayto(*point, depth, uv) / n as f32;
+                return l.rayto(*point, depth, uv) / self.numlights;
             }
             i += 1;
         }
         for l in self.spotlights.iter() {
             if idx == i {
-                return l.rayto(*point, depth, uv) / n as f32;
+                return l.rayto(*point, depth, uv) / self.numlights;
             }
             i += 1;
         }
         for l in self.directionallights.iter() {
             if idx == i {
-                return l.rayto(*point, depth, uv) / n as f32;
+                return l.rayto(*point, depth, uv) / self.numlights;
             }
             i += 1;
         }
         for l in self.meshlights() {
             if idx == i {
-                return l.rayto(*point, depth, uv) / n as f32;
+                return l.rayto(*point, depth, uv) / self.numlights;
             }
             i += 1;
         }
         for l in self.spherelights() {
             if idx == i {
-                return l.rayto(*point, depth, uv) / n as f32;
+                return l.rayto(*point, depth, uv) / self.numlights;
             }
             i += 1;
         }
         if let Some(l) = &self.environmentlight {
             if idx == i {
-                return l.rayto(*point, depth, uv) / n as f32;
+                return l.rayto(*point, depth, uv) / self.numlights;
             }
         }
-        unreachable!()
+        ray::LightRay::empty()
+    }
+
+    pub(super) fn env_densityinv(&self, rdir: Vec3) -> f32 {
+        self.environmentlight
+            .as_ref()
+            .map_or_default(|l| l.densityinv(rdir) * self.numlights)
     }
 
     pub(super) fn light_densityinv(
@@ -453,17 +329,15 @@ impl World {
     ) -> f32 {
         if tri == u32::MAX {
             #[cfg(not(feature = "bvh"))]
-            return self.spheres[prim as usize].densityinv(rpos, rdir, pos, norm);
+            return self.spheres[prim as usize].densityinv(rpos, rdir, pos, norm) * self.numlights;
             #[cfg(feature = "bvh")]
-            self.spherebvh
-                .as_ref()
-                .expect("World::light_densityinv called before World::finish")
-                .light_densityinv(prim, rpos, rdir, pos, norm)
+            return self.spheres.light_densityinv(prim, rpos, rdir, pos, norm) * self.numlights;
         } else {
             self.meshlights[prim as usize]
-                .1
                 .as_ref()
-                .map_or(f32::NAN, |l| l.densityinv(rpos, rdir, pos, norm))
+                .map_or(f32::NAN, |l| {
+                    l.densityinv(rpos, rdir, pos, norm) * self.numlights
+                })
         }
     }
 }
@@ -480,14 +354,8 @@ impl World {
     }
     #[cfg(feature = "bvh")]
     pub(super) fn intersect(&self, ray: &mut ray::Rayx4, depth: u16) {
-        self.spherebvh
-            .as_ref()
-            .expect("World::intersect called before World::finish")
-            .intersect(ray, depth);
-        self.meshbvh
-            .as_ref()
-            .expect("World::intersect called before World::finish")
-            .intersect(ray, depth);
+        self.spheres.intersect(ray, depth);
+        self.meshes.intersect(ray, depth);
     }
 
     #[cfg(not(feature = "bvh"))]
@@ -507,17 +375,11 @@ impl World {
     }
     #[cfg(feature = "bvh")]
     pub(super) fn obstruct(&self, ray: &mut ray::LightRay, depth: u16) {
-        self.spherebvh
-            .as_ref()
-            .expect("World::obstruct called before World::finish")
-            .obstruct(ray, depth);
+        self.spheres.obstruct(ray, depth);
         if ray.occluded() {
             return;
         }
-        self.meshbvh
-            .as_ref()
-            .expect("World::obstruct called before World::finish")
-            .obstruct(ray, depth);
+        self.meshes.obstruct(ray, depth);
     }
 
     #[cfg(not(feature = "bvh"))]
@@ -535,21 +397,9 @@ impl World {
     #[cfg(feature = "bvh")]
     pub(super) fn context(&self, dir: Vec3, hit: &ray::Hit) -> HitContext {
         if hit.tri == u32::MAX {
-            self.spherebvh
-                .as_ref()
-                .expect("World::context called before World::finish")
-                .context(dir, hit)
+            self.spheres.context(dir, hit)
         } else {
-            self.meshbvh
-                .as_ref()
-                .expect("World::context called before World::finish")
-                .context(dir, hit)
+            self.meshes.context(dir, hit)
         }
-    }
-}
-
-impl Default for World {
-    fn default() -> Self {
-        Self::empty()
     }
 }

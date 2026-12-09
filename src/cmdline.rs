@@ -1,4 +1,3 @@
-//! cmdline.rs: the command line of gauchoRT (the README lists it): the
 //! options, each overriding what the scene file set, read into OPTIONS
 //! (options.rs); usage(), which lists them and the scenes; the scene tables
 //! main.rs renders from, one per folder of scenes/ the build found
@@ -184,12 +183,11 @@ const WHITTED_LEAVES_OUT: &[&str] = &["Aliasing_64", "DepthOfField_near", "Depth
 /// Whether the integrator has a reference image of the scene, from a table
 /// of homework hw.
 fn has_reference(name: &str, hw: i32, own: Integrator) -> bool {
-    hw == own as i32
-        || match own {
-            Integrator::Whitted => !WHITTED_LEAVES_OUT.contains(&name),
-            Integrator::Cook => COOK_RENDERS_AGAIN.contains(&name),
-            Integrator::Kajiya => KAJIYA_RENDERS_AGAIN.contains(&name),
-        }
+    match own {
+        Integrator::Whitted => hw == own as i32 && !WHITTED_LEAVES_OUT.contains(&name),
+        Integrator::Cook => hw == own as i32 || COOK_RENDERS_AGAIN.contains(&name),
+        Integrator::Kajiya => hw == own as i32 || KAJIYA_RENDERS_AGAIN.contains(&name),
+    }
 }
 
 /// Whether the scene argument selects this entry of a table of homework hw:
@@ -370,11 +368,6 @@ fn read_options(args: &[String], tables: &[SceneTable]) -> Option<String> {
             "--height" => o.height = positive_int(a, value_of(args, &mut i, a)).try_into().ok(),
             "--spp" => {
                 o.spp = positive_int(a, value_of(args, &mut i, a)).try_into().ok();
-                if let Some(spp) = o.spp
-                    && spp.isqrt().saturating_pow(2) != spp
-                {
-                    fail(&format!("--spp: {} not perfect square", spp))
-                };
             }
             "--max-depth" => {
                 let s = value_of(args, &mut i, a);
@@ -522,8 +515,8 @@ fn read_options(args: &[String], tables: &[SceneTable]) -> Option<String> {
                 }
             }
             "--lens" => {
-                o.lens = number(a, value_of(args, &mut i, a));
-                if o.lens < 0.0 {
+                o.lens_radius = number(a, value_of(args, &mut i, a));
+                if o.lens_radius < 0.0 {
                     fail("--lens needs a radius of 0 or more");
                 }
             }

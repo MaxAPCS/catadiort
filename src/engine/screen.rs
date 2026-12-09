@@ -61,7 +61,7 @@ impl ScreenBasis {
 impl<'a, I: Integrator> Screen<'a, I> {
     /// Arguments:
     /// - basis: worldpsace camera basis
-    /// - res: (width, height, sqrt(samples))
+    /// - res: (width, height, samples)
     /// - hslice: range of heights
     pub fn create(
         integrator: &'a I,
@@ -72,12 +72,11 @@ impl<'a, I: Integrator> Screen<'a, I> {
         hslice: Range<u32>,
     ) -> Self {
         debug_assert!(hslice.end <= res.1);
-        debug_assert!((res.0 * hslice.len() as u32 * res.2 * res.2) % 4 == 0);
+        debug_assert!((res.0 * hslice.len() as u32 * res.2) % 4 == 0);
 
         let y0 = hslice.start;
-        let spp = (res.2 * res.2) as _;
-        let sppx4 = (res.2 * res.2).into();
-        let (raysone, samplers): (_, Vec<_>) = wider::trirangex4(res.0, hslice, res.2 * res.2)
+        let sppx4 = res.2.into();
+        let (raysone, samplers): (_, Vec<_>) = wider::trirangex4(res.0, hslice, res.2)
             .into_par_iter()
             .map(|[x, y, n]| {
                 let mut spls = {
@@ -85,7 +84,7 @@ impl<'a, I: Integrator> Screen<'a, I> {
                     let y = y.as_array_ref();
                     let n = n.as_array_ref();
                     core::array::from_fn(|i| {
-                        AnySampler::pixel(x[i], y[i], n[i], spp, seed, sampler)
+                        AnySampler::pixel(x[i], y[i], n[i], res.2, seed, sampler)
                     })
                 };
                 (
@@ -103,7 +102,7 @@ impl<'a, I: Integrator> Screen<'a, I> {
         Self {
             integrator,
             samplers: samplers.into_flattened(),
-            weight: ((res.2 * res.2) as f32).recip(),
+            weight: (res.2 as f32).recip(),
             raysone,
             raystwo: Vec::new(),
         }

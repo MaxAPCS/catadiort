@@ -59,7 +59,6 @@ impl Integrator for Kajiya {
         let rwpos = rays.pos;
         let rwdir = rays.dir;
         let rdensityinv = rays.prev_densityinv;
-        let lights = world.num_lights(1) as f32;
         let Some(hits) = rays.get() else {
             let wmis = if self.samplestrategy.onlybsdf() {
                 f32x4::ONE
@@ -67,11 +66,10 @@ impl Integrator for Kajiya {
                 rdensityinv.is_nan().blend(
                     f32x4::ONE,
                     if self.samplestrategy.dobsdf() {
-                        let envdensityinv = world.environmentlight.as_ref().map_or_default(|l| {
-                            let rwdir: [_; 4] = rwdir.into();
-                            f32x4::from(rwdir.map(|rwdir| l.densityinv(rwdir)))
-                        });
-                        Self::power_heuristicx4(envdensityinv * lights, rdensityinv)
+                        let rwdir: [_; 4] = rwdir.into();
+                        let envdensityinv =
+                            f32x4::from(rwdir.map(|rwdir| world.env_densityinv(rwdir)));
+                        Self::power_heuristicx4(envdensityinv, rdensityinv)
                     } else {
                         f32x4::ZERO
                     },
@@ -101,11 +99,8 @@ impl Integrator for Kajiya {
                     // A delta lobe made the current ray
                     1.
                 } else if self.samplestrategy.dobsdf() {
-                    let envdensityinv = world
-                        .environmentlight
-                        .as_ref()
-                        .map_or_default(|l| l.densityinv(rwdir[i]));
-                    Self::power_heuristic(envdensityinv * lights, rdensityinv[i])
+                    let envdensityinv = world.env_densityinv(rwdir[i]);
+                    Self::power_heuristic(envdensityinv, rdensityinv[i])
                 } else {
                     0.
                 };
@@ -136,7 +131,7 @@ impl Integrator for Kajiya {
                         // the emission belongs to no light in the list or a delta lobe made the current ray
                         1.
                     } else {
-                        Self::power_heuristic(lightdensityinv * lights, rdensityinv[i])
+                        Self::power_heuristic(lightdensityinv, rdensityinv[i])
                     };
                     contribs[i] += wghs[i] * wmis * matr.emission
                 }

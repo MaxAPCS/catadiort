@@ -7,8 +7,6 @@
 //! times the same work for everyone. The scenes call it too, through the C
 //! name exported at the end.
 
-#![allow(non_snake_case)] // the interface's name
-
 /// Perlin's permutation, from his reference implementation
 /// (https://mrl.cs.nyu.edu/~perlin/noise/). Indexed modulo 256.
 const PERM: [u8; 256] = [
@@ -95,7 +93,6 @@ pub fn perlin_noise(x: f64, y: f64, z: f64) -> f64 {
     )
 }
 
-/// The C name the scenes call (shaders.h).
 #[unsafe(no_mangle)]
 pub extern "C" fn perlinNoise(x: f64, y: f64, z: f64) -> f64 {
     perlin_noise(x, y, z)

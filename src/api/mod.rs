@@ -2,10 +2,11 @@
 
 use ultraviolet::Vec3;
 
+mod scene;
 mod screen;
 mod shaders;
 mod transform;
-mod world;
+mod worldbuilder;
 
 pub(crate) use shaders::*;
 

@@ -6,92 +6,65 @@ use std::{
 use ultraviolet::Vec3;
 
 use super::*;
+use crate::engine::{Screen, ScreenBasis, integrators};
 use crate::options::{Integrator, OPTIONS, Options, Sampler};
 use crate::utils::{
     image, texture,
     timer::{RenderBudget, Timer},
 };
-use crate::{
-    engine::{Screen, ScreenBasis, integrators},
-    utils::image::write_srgb,
-};
 
 /// Maximum Concurrent Rays
 const RAY_CONCURRENCY: u32 = 2u32.pow(24);
 
-/// The graphics state. rtBegin resets it to the defaults listed at
-/// rtBegin. Options and attributes persist across rtWorldBegin/End pairs;
-/// the world's contents (lights, primitives) are cleared at rtWorldBegin, so a
-/// scene that renders several images builds each world afresh. The
-/// finished renderer keeps more here: the lights, the primitives, the
-/// textures, the BVH.
-pub struct ScreenState {
-    pub display: String, /* rtDisplay's name, without extension */
-    pub res: (u16, u16),
-    pub samples: u32,
+struct ScreenBuilder {
+    res: (u16, u16, u16),
+    max_depth: u16,
 
-    pub max_depth: u16,
-    pub ambient: RtColor,
-    pub background: RtColor,
-    pub environment: i32, /* rtEnvironment's map, a texture handle (-1: none, the background shows) */
-    pub environment_scale: f32,
-    pub environment_rotate_y: f32,
-    pub eye: RtVector,
-    pub lookat: RtVector,
-    pub up: RtVector,
-    pub fovy: f32,
-    pub tonemap: String, /* rtTonemap: the PNG's tone map and exposure (stops) */
-    pub tint: RtColor,
-    pub vignette: f32,
-    pub exposure: f32,
+    eye: RtVector,
+    lookat: RtVector,
+    up: RtVector,
+    fovy: f32,
 
-    /* The [HW3] calls, stored now and read by cook (HW3): whitted renders
-     * through a pinhole, one ray per pixel center, with plain ambient. */
-    pub lens_radius: f32,
-    pub focus_distance: f32,
-    pub sampler: Sampler,
-    pub ao_distance: f32,
-    pub environment_portal: Option<[Vec3; 4]>, /* rtEnvironmentPortal's quad, world space; sampling the environment through it is
-                                               HW3 extra credit, and nothing reads it until then */
+    ambient: RtColor,
+    ao_distance: f32,
+    sampler: Sampler,
+    lens_radius: f32,
+    focus_distance: f32,
+
+    tonemap: String, /* rtTonemap: the PNG's tone map and exposure (stops) */
+    exposure: f32,
+    tint: RtColor,
+    vignette: f32,
+    display: String, /* rtDisplay's name, without extension */
 }
 
-impl ScreenState {
-    pub const fn new() -> ScreenState {
-        ScreenState {
-            res: (640, 480),
-            samples: 1,
+impl ScreenBuilder {
+    pub const fn default() -> Self {
+        Self {
+            res: (640, 480, 1),
             max_depth: 8,
-            ambient: Vec3::broadcast(0.),
-            background: Vec3::broadcast(0.),
-            environment: -1,
-            environment_scale: 1.0,
-            environment_rotate_y: 0.0,
+
             eye: Vec3::broadcast(0.),
             lookat: Vec3::new(0.0, 0.0, -1.0),
             up: Vec3::new(0.0, 1.0, 0.0),
-            fovy: 45.0,
-            display: String::new(),
-            tonemap: String::new(),
-            tint: Vec3::broadcast(1.),
-            vignette: 0.,
-            exposure: 0.0,
+            fovy: 45.0f32.to_radians(),
+
+            ambient: Vec3::broadcast(0.),
+            ao_distance: 0.0,
+            sampler: Sampler::Independent,
             lens_radius: 0.0,
             focus_distance: 1.0,
-            sampler: Sampler::Center,
-            ao_distance: 0.0,
-            environment_portal: None,
+
+            tonemap: String::new(),
+            exposure: 0.,
+            tint: Vec3::broadcast(1.),
+            vignette: 0.,
+            display: String::new(),
         }
     }
 }
 
-/// Only the main thread touches the state through the rt* calls; the pixel
-/// loop's workers read what rtWorldEnd hands them.
-pub static STATE: Mutex<ScreenState> = Mutex::new(ScreenState::new());
-
-#[inline]
-fn state() -> std::sync::MutexGuard<'static, ScreenState> {
-    STATE.lock().expect("state")
-}
+static SCREENBUILDER: Mutex<ScreenBuilder> = Mutex::new(ScreenBuilder::default());
 
 /// A C string argument as a Rust String ("" for a null pointer).
 /// # Safety
@@ -105,16 +78,6 @@ fn text(s: *const c_char) -> String {
     }
 }
 
-/// The worker count: --threads, or every core.
-pub fn thread_count(o: &Options) -> NonZeroUsize {
-    if let Some(t) = NonZeroUsize::new(o.threads) {
-        return t;
-    }
-    std::thread::available_parallelism().unwrap_or(unsafe { NonZeroUsize::new_unchecked(1) })
-}
-
-/* session, options ------------------------------------------------------ */
-
 /// Start a session and reset everything to these defaults:
 /// 640 x 480, 1 spp, max depth 8, no ambient, a black background and no
 /// environment, the camera at the origin looking down -z with +y up and
@@ -123,37 +86,100 @@ pub fn thread_count(o: &Options) -> NonZeroUsize {
 /// rtEnd frees the textures and the geometry.
 #[unsafe(no_mangle)]
 pub extern "C" fn rtBegin() {
-    let mut s = state();
-    *s = ScreenState::new();
+    let mut s = ScreenBuilder::default();
     s.display = "out".to_string();
     s.tonemap = "none".to_string();
-    s.sampler = Sampler::Independent;
+    *SCREENBUILDER.lock().unwrap() = s;
     transform::clear();
+    scene::clear();
     texture::clear();
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn rtEnd() {
-    *state() = ScreenState::new();
+    *SCREENBUILDER.lock().unwrap() = ScreenBuilder::default();
+    scene::clear();
     texture::clear();
 }
 
-/// The image size in pixels (--width and --height override it).
 #[unsafe(no_mangle)]
 pub extern "C" fn rtFormat(xres: RtInt, yres: RtInt) {
-    let mut s = state();
-    s.res = (xres.max(1) as _, yres.max(1) as _)
+    let mut s = SCREENBUILDER.lock().unwrap();
+    s.res.0 = xres.max(1) as _;
+    s.res.1 = yres.max(1) as _;
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rtPixelSamples(spp: RtInt) {
+    SCREENBUILDER.lock().unwrap().res.2 = spp.max(1) as _
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rtMaxDepth(depth: RtInt) {
+    SCREENBUILDER.lock().unwrap().max_depth = depth.try_into().unwrap_or_default()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rtCamera(eye: &Vec3, lookat: &Vec3, up: &Vec3, fovy: RtFloat) {
+    let mut s = SCREENBUILDER.lock().unwrap();
+    s.eye = *eye;
+    s.lookat = *lookat;
+    s.up = *up;
+    s.fovy = fovy.to_radians();
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rtAmbient(&ka: &RtVector) {
+    SCREENBUILDER.lock().unwrap().ambient = ka;
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rtAmbientOcclusion(ao_distance: RtFloat) {
+    SCREENBUILDER.lock().unwrap().ao_distance = ao_distance.max(0.);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rtSampler(name: *const c_char) {
+    let n = text(name);
+    match n.as_str().try_into() {
+        Ok(sampler) => SCREENBUILDER.lock().unwrap().sampler = sampler,
+        Err(s) => eprintln!("rtSampler called with invalid \"{}\", keeping previous", s),
+    };
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rtLens(lens_radius: RtFloat, focus_distance: RtFloat) {
+    let mut s = SCREENBUILDER.lock().unwrap();
+    s.lens_radius = lens_radius.max(0.);
+    s.focus_distance = if focus_distance > 0. {
+        focus_distance
+    } else {
+        1.0
+    };
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rtTonemap(op: *const c_char, exposure: RtFloat) {
+    let t = text(op);
+    let mut s = SCREENBUILDER.lock().unwrap();
+    s.tonemap = if t.is_empty() { "none".to_string() } else { t };
+    s.exposure = exposure;
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rtColorGrade(&tint: &RtColor, vignette: RtFloat) {
+    let mut s = SCREENBUILDER.lock().unwrap();
+    s.tint = tint;
+    s.vignette = vignette;
 }
 
 /// The output name without extension: rtWorldEnd writes
 /// renders/<integrator>/<name>.png, plus the .pfm with --pfm (image_path in
 /// cmdline.rs; --out replaces the whole path).
-/// # Safety
-/// `name` is null or a NUL-terminated string.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rtDisplay(name: *const c_char) {
+pub extern "C" fn rtDisplay(name: *const c_char) {
     let n = text(name);
-    state().display = if n.is_empty() { "out".to_string() } else { n };
+    SCREENBUILDER.lock().unwrap().display = if n.is_empty() { "out".to_string() } else { n };
 }
 
 /// The scene's own arguments: the numbers after its name on the command
@@ -168,94 +194,6 @@ pub extern "C" fn rtSceneArg(index: RtInt, default_value: RtFloat) -> RtFloat {
     }
 }
 
-/// The PNG's look: stored here, applied by write_image (image.rs, given
-/// complete); --tonemap and --exposure override it.
-/// # Safety
-/// `op` is null or a NUL-terminated string.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rtTonemap(op: *const c_char, exposure: RtFloat) {
-    let mut s = state();
-    let t = text(op);
-    s.tonemap = if t.is_empty() { "none".to_string() } else { t };
-    s.exposure = exposure;
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rtColorGrade(tint: &RtColor, vignette: RtFloat) {
-    let mut s = state();
-    s.tint = *tint;
-    s.vignette = vignette;
-}
-
-/// Samples per pixel. whitted renders one whatever it says; cook and
-/// kajiya (HW3, HW4) use it.
-#[unsafe(no_mangle)]
-pub extern "C" fn rtPixelSamples(spp: RtInt) {
-    state().samples = spp.max(1).isqrt() as _;
-}
-
-/// The deepest secondary ray: a ray at depth d spawns children only if
-/// d < max_depth (Whitted Illumination handout).
-#[unsafe(no_mangle)]
-pub extern "C" fn rtMaxDepth(depth: RtInt) {
-    state().max_depth = depth.max(0) as _;
-}
-
-/// The ambient term: ka * albedo at every lit point (Whitted Illumination
-/// handout); cook scales it by occlusion, kajiya ignores it.
-/// # Safety
-/// `ka` points at three floats.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rtAmbient(ka: &RtVector) {
-    state().ambient = *ka;
-}
-
-/// The radiance a ray that leaves the scene returns, at any depth, when no
-/// environment map is set.
-/// # Safety
-/// `radiance` points at three floats.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rtBackground(radiance: &RtColor) {
-    state().background = *radiance;
-}
-
-/// A latitude-longitude map in place of the background (Workflow, step 13):
-/// loaded now as a texture (PFM or HDR, linear; an 8-bit image is decoded
-/// from sRGB), looked up at render time by the direction turned by -rotateY
-/// about +y (the map turns by +rotateY, as rtRotate turns a textured
-/// sphere), at the sphere's u and v of that direction. NULL removes it; a
-/// file that does not load leaves the background showing.
-/// # Safety
-/// `file` is null or a NUL-terminated string.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rtEnvironment(file: *const c_char, scale: RtFloat, rotate_y: RtFloat) {
-    let mut s = state();
-    s.environment = if file.is_null() {
-        -1
-    } else {
-        unsafe { rtMakeTexture(file, 1) }
-    };
-    s.environment_scale = scale;
-    s.environment_rotate_y = rotate_y;
-}
-
-/// The camera in the world: eye, look-at, up and the full vertical field of
-/// view in degrees (Viewing Geometry handout); the CTM does not apply. Stored
-/// here; rtWorldEnd builds the camera's frame from it (Workflow, step 5).
-/// ([HW3, extra credit]: inside a motion block the call keys the camera at the block's
-/// time, ctm_motion_time(); store that too. A renderer with motion blur
-/// reads it; nothing does until then.)
-/// # Safety
-/// The three pointers point at three floats each.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rtCamera(eye: &Vec3, lookat: &Vec3, up: &Vec3, fovy: RtFloat) {
-    let mut s = state();
-    s.eye = *eye;
-    s.lookat = *lookat;
-    s.up = *up;
-    s.fovy = fovy;
-}
-
 /* textures --------------------------------------------------------------- */
 
 /// The texture table is given (texture.rs): texture::load reads the file
@@ -266,12 +204,10 @@ pub unsafe extern "C" fn rtCamera(eye: &Vec3, lookat: &Vec3, up: &Vec3, fovy: Rt
 /// # Safety
 /// `file` is null or a NUL-terminated string.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rtMakeTexture(file: *const c_char, srgb: RtInt) -> RtInt {
+pub extern "C" fn rtMakeTexture(file: *const c_char, srgb: RtInt) -> RtInt {
     texture::load(&text(file), srgb != 0)
 }
 
-/// Bilinear lookup with repeat wrap; s left to right, t top to bottom (t = 0
-/// is the top row); alpha 1 when the image has none. Given (texture.rs).
 /// # Safety
 /// `rgba` points at four floats.
 #[unsafe(no_mangle)]
@@ -280,76 +216,12 @@ pub unsafe extern "C" fn rtTexture(handle: RtInt, s: RtFloat, t: RtFloat, rgba: 
     unsafe { std::ptr::copy_nonoverlapping(v.as_ptr(), rgba, 4) };
 }
 
-/* [HW3] calls ------------------------------------------------------------- */
-
-/// Stored in the graphics state; whitted ignores all four. cook (HW3)
-/// reads the lens, the sampler and the AO distance; the portal is HW3 extra
-/// credit, read by no integrator yet.
-#[unsafe(no_mangle)]
-pub extern "C" fn rtLens(radius: RtFloat, focus_distance: RtFloat) {
-    let mut s = state();
-    s.lens_radius = radius.max(0.0);
-    s.focus_distance = if focus_distance > 0.0 {
-        focus_distance
-    } else {
-        1.0
-    };
-}
-
-/// # Safety
-/// `name` is null or a NUL-terminated string.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rtSampler(name: *const c_char) {
-    let n = text(name);
-    let mut s = state();
-    let sampstr = n.as_str();
-    match sampstr.try_into() {
-        Ok(sampler) => s.sampler = sampler,
-        Err(_) => eprintln!(
-            "{}: rtSampler(\"{}\"): not a sampler, keeping {}",
-            OPTIONS.read().unwrap().scene,
-            sampstr,
-            s.sampler.to_string()
-        ),
-    };
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn rtAmbientOcclusion(ao_distance: RtFloat) {
-    state().ao_distance = ao_distance.max(0.0);
-}
-
-/// # Safety
-/// `corners` is null or points at four RtPoints.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rtEnvironmentPortal(corners: *const [RtPoint; 4]) {
-    let mut s = state();
-    if !corners.is_null() {
-        let m = transform::get();
-        s.environment_portal = Some(unsafe { *corners }.map(|c| m.transform_point3(c)));
-    }
-}
-
 /* world ------------------------------------------------------------------ */
-
-/// rtWorldBegin starts a world: the lights and primitives drawn from here to
-/// rtWorldEnd are what the image shows. The options and attributes set so
-/// far carry over. Returns whether --frames wants this frame; a movie skips
-/// the draw calls of one it does not (rt.h).
-#[unsafe(no_mangle)]
-pub extern "C" fn rtWorldBegin(frame: RtInt) -> RtInt {
-    world::clear();
-    if let Some((f, l)) = OPTIONS.read().unwrap().frames {
-        (f as i32 <= frame && frame <= l as i32) as RtInt
-    } else {
-        true as RtInt
-    }
-}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn rtWorldEnd() {
     let o = OPTIONS.read().unwrap();
-    let mut s = state();
+    let mut s = SCREENBUILDER.lock().unwrap();
     if let Some(ambient) = o.ambient {
         s.ambient = ambient.into();
     }
@@ -364,30 +236,24 @@ pub extern "C" fn rtWorldEnd() {
         s.res.1 = height.into();
     }
     if let Some(spp) = o.spp {
-        s.samples = spp.isqrt().get() as _;
+        s.res.2 = spp.into();
     }
     if let Some(max_depth) = o.max_depth {
         s.max_depth = max_depth;
     }
-    if o.lens >= 0. {
-        s.lens_radius = o.lens;
+    if o.lens_radius >= 0. {
+        s.lens_radius = o.lens_radius;
     }
     let aovs: Vec<_> = o.aov.list().into_iter().collect();
 
     if matches!(o.integrator, Integrator::Whitted) {
         s.sampler = Sampler::Center;
-        s.samples = 1;
+        s.res.2 = 1;
     }
 
     let total = Timer::new();
     let (build_time, render_time, budget, frame, aovframes) = {
-        let mut world = world::take();
-        world.environmentuniform = o.env_uniform;
-        world.environmentcolor = s.background.into();
-        world.environmenttex = s.environment;
-        world.environmentscale = s.environment_scale;
-        world.environmentrotation = s.environment_rotate_y.to_radians();
-        world.finish(o.bvh_midpoint);
+        let world = scene::build(&o);
 
         let mut frame = vec![Vec3::zero(); s.res.0 as usize * s.res.1 as usize].into_boxed_slice();
         let mut aovframes = Vec::from_fn(aovs.len(), |_| {
@@ -397,10 +263,10 @@ pub extern "C" fn rtWorldEnd() {
             s.eye,
             s.lookat,
             s.up,
-            s.fovy.to_radians(),
+            s.fovy,
             s.res.0 as f32 / s.res.1 as f32,
         );
-        let res = (s.res.0 as _, s.res.1 as _, s.samples as _);
+        let res = (s.res.0 as _, s.res.1 as _, s.res.2 as _);
 
         let build_time = total.seconds();
         let render = Timer::new();
@@ -409,7 +275,7 @@ pub extern "C" fn rtWorldEnd() {
             budget.progress(s.res.0 as u64 * s.res.1 as u64); /* --progress: a line every two seconds */
         }
 
-        let step = RAY_CONCURRENCY / (res.0 * res.2 * res.2);
+        let step = RAY_CONCURRENCY / (res.0 * res.2);
         for i in (0..res.1).step_by(step as usize) {
             let hslice = i..((i + step) as u32).min(res.1);
             let pixels = hslice.len() as u64 * (res.0 as u64);
@@ -478,7 +344,7 @@ pub extern "C" fn rtWorldEnd() {
                 Err(e) => eprintln!("image::write_pfm failed {}", e),
             }
         }
-        match write_srgb(
+        match image::write_srgb(
             &path,
             s.res.0 as _,
             s.res.1 as _,
@@ -537,6 +403,14 @@ pub extern "C" fn rtWorldEnd() {
         &scene_name,
         render_time,
         s.res.0 as u64 * s.res.1 as u64,
-        (s.samples * s.samples) as _,
+        s.res.2 as _,
     );
+}
+
+/// The worker count: --threads, or every core.
+fn thread_count(o: &Options) -> NonZeroUsize {
+    if let Some(t) = NonZeroUsize::new(o.threads) {
+        return t;
+    }
+    std::thread::available_parallelism().unwrap_or(unsafe { NonZeroUsize::new_unchecked(1) })
 }

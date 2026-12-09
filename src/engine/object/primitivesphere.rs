@@ -3,12 +3,11 @@ use ultraviolet::{Mat4, Vec3, Vec3x4};
 use wide::{CmpGe, CmpLt, CmpNe, f32x4, f64x4, u32x4};
 
 use super::Primitive;
-use crate::engine::{Cutout, HitContext, Material, ray, wider};
+use crate::engine::{HitContext, Properties, ray, wider};
 
 pub struct Sphere {
     id: u32,
-    cutout: Cutout,
-    pub(super) material: Arc<Material>,
+    pub(super) properties: Arc<Properties>, // for SphereLight
 
     /// World to Object Transform
     wotrans: Mat4,
@@ -17,7 +16,7 @@ pub struct Sphere {
     /// Dual of Object to World Transform
     owtrans_dual: Mat4,
 
-    pub(super) wrad: f32,
+    pub(super) wrad: f32, // for SphereLight
 }
 
 impl Primitive for Sphere {
@@ -62,11 +61,11 @@ impl Primitive for Sphere {
                 return;
             }
             if t1 > 0. {
-                if !self.cutout.cuts() || {
+                if !self.properties.cuts() || {
                     let opos1 = ropos + rodir * t1;
                     let wpos1 = ray.pos + ray.dir * t1;
                     let wnorm1 = self.owtrans_dual.transform_vec3(opos1).normalized();
-                    self.cutout.cutout(
+                    self.properties.cutout(
                         &HitContext {
                             wpos: wpos1,
                             wdir: ray.dir,
@@ -77,12 +76,12 @@ impl Primitive for Sphere {
                             norm: wnorm1,
                             wtang: Self::wtang(opos1),
                             color: Vec3::broadcast(f32::NAN),
-                            material: self.material.clone(),
+                            properties: self.properties.clone(),
                         },
                         depth,
                     )
                 } {
-                    ray.hit(&self.material);
+                    ray.hit(&self.properties);
                     return;
                 }
             }
@@ -98,11 +97,11 @@ impl Primitive for Sphere {
                 return;
             }
             if t2 > 0. {
-                if !self.cutout.cuts() || {
+                if !self.properties.cuts() || {
                     let opos2 = ropos + rodir * t2;
                     let wpos2 = ray.pos + ray.dir * t2;
                     let wnorm2 = self.owtrans_dual.transform_vec3(opos2).normalized();
-                    self.cutout.cutout(
+                    self.properties.cutout(
                         &HitContext {
                             wpos: wpos2,
                             wdir: ray.dir,
@@ -113,12 +112,12 @@ impl Primitive for Sphere {
                             norm: wnorm2,
                             wtang: Self::wtang(opos2),
                             color: Vec3::broadcast(f32::NAN),
-                            material: self.material.clone(),
+                            properties: self.properties.clone(),
                         },
                         depth,
                     )
                 } {
-                    ray.hit(&self.material);
+                    ray.hit(&self.properties);
                 }
             }
         }
@@ -144,7 +143,7 @@ impl Primitive for Sphere {
         let mut m1 = t1.cmp_ge(f32x4::ZERO);
         let opos1 = ropos + rodir * t1;
         let uv1 = Self::bcx4(opos1);
-        if self.cutout.cuts() {
+        if self.properties.cuts() {
             m1 &= self.cutoutx4(rays.pos + rays.dir * t1, rays.dir, t1, opos1, uv1, depth)
         }
 
@@ -164,7 +163,7 @@ impl Primitive for Sphere {
         let mut m2 = wider::cast_f32(discrim.cmp_ne(f64x4::ZERO)) & t2.cmp_ge(f32x4::ZERO);
         let opos2 = ropos + rodir * t2;
         let uv2 = Self::bcx4(opos2);
-        if self.cutout.cuts() {
+        if self.properties.cuts() {
             m2 &= self.cutoutx4(rays.pos + rays.dir * t2, rays.dir, t2, opos2, uv2, depth);
         }
 
@@ -195,7 +194,7 @@ impl Primitive for Sphere {
             norm: wnorm,
             wtang: Self::wtang(opos),
             color: Vec3::broadcast(f32::NAN),
-            material: self.material.clone(),
+            properties: self.properties.clone(),
         }
     }
 }
@@ -211,7 +210,7 @@ impl Sphere {
         uv: (f32x4, f32x4),
         depth: u16,
     ) -> f32x4 {
-        if self.cutout.cutout.is_none() {
+        if !self.properties.cuts() {
             return !f32x4::ZERO;
         };
 
@@ -229,7 +228,7 @@ impl Sphere {
         let mut out = [u32::MAX; 4];
         for i in 0..4 {
             if t[i] >= 0.
-                && !self.cutout.cutout(
+                && !self.properties.cutout(
                     &HitContext {
                         wpos: wpos[i],
                         wdir: wdir[i],
@@ -240,7 +239,7 @@ impl Sphere {
                         wtang: (ut[i], vt[i]),
                         uv: (u[i], v[i]),
                         color: Vec3::broadcast(f32::NAN),
-                        material: self.material.clone(),
+                        properties: self.properties.clone(),
                     },
                     depth,
                 )
@@ -310,20 +309,14 @@ impl Sphere {
     }
 
     #[inline]
-    pub(in crate::engine) fn create(
-        id: u32,
-        owtrans: Mat4,
-        cutout: Cutout,
-        material: Arc<Material>,
-    ) -> Self {
+    pub(crate) fn create(id: u32, owtrans: Mat4, properties: Arc<Properties>) -> Self {
         let wotrans = owtrans.inversed();
         Self {
             id,
             wotrans,
             owtrans,
             owtrans_dual: wotrans.transposed(),
-            cutout,
-            material,
+            properties,
             wrad: owtrans.truncate().cols.iter().fold(0., |a, c| a + c.mag()) / 3.,
         }
     }

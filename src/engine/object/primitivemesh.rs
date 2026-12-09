@@ -8,13 +8,12 @@ use wide::{CmpGe, CmpLe, f32x4, f64x4, u32x4};
 use super::Primitive;
 #[cfg(feature = "bvh")]
 use crate::engine::bvh::BVH;
-use crate::engine::{Cutout, HitContext, Material, ray, wider};
+use crate::engine::{HitContext, Properties, ray, wider};
 
 pub struct Mesh {
     id: u32,
     pub oid: u32,
-    cutout: Cutout,
-    material: Arc<Material>,
+    properties: Arc<Properties>,
 
     /// World to Object Transform
     wotrans: Mat4,
@@ -30,11 +29,8 @@ pub struct Mesh {
 }
 
 pub(crate) struct MeshReference {
-    pub cutout: Cutout,
-    pub material: Arc<Material>,
-
+    pub properties: Arc<Properties>,
     pub owtrans: Mat4,
-
     pub triref: usize,
 }
 
@@ -134,8 +130,10 @@ impl Primitive for Mesh {
         for mut hit in oray.hits {
             hit.prim = hit.tri;
             hit.tri = u32::MAX;
-            if !self.cutout.cuts() || self.cutout.cutout(&self.context(oray.dir, &hit), depth) {
-                ray.hit(&self.material);
+            if !self.properties.cuts()
+                || self.properties.cutout(&self.context(oray.dir, &hit), depth)
+            {
+                ray.hit(&self.properties);
             }
         }
     }
@@ -158,11 +156,12 @@ impl Primitive for Mesh {
             let mut present = false;
             for i in 0..4 {
                 let tri = hits[i].tri;
-                if !self.cutout.cuts()
+                if !self.properties.cuts()
                     || (!hits[i].t.is_nan() && {
                         hits[i].prim = hits[i].tri;
                         hits[i].tri = u32::MAX;
-                        self.cutout.cutout(&self.context(dirs[i], &hits[i]), depth)
+                        self.properties
+                            .cutout(&self.context(dirs[i], &hits[i]), depth)
                     })
                 {
                     present = true;
@@ -197,7 +196,7 @@ impl Primitive for Mesh {
                 self.owtrans_dual.transform_vec3(hitcontext.wtang.1),
             ),
             color: hitcontext.color,
-            material: self.material.clone(),
+            properties: self.properties.clone(),
         }
     }
 }
@@ -208,39 +207,27 @@ impl Mesh {
         positions: Vec<Vec3>,
         normals: Option<Vec<Vec3>>,
         colors: Option<Vec<Vec3>>,
-        uvs: Option<Vec<[f32; 2]>>,
+        bcs: Option<Vec<[f32; 2]>>,
     ) -> Box<[Tri]> {
         let details = Arc::new(TriData {
             normals,
             colors,
-            uvs,
+            bcs,
         });
         indexes
             .into_par_iter()
             .enumerate()
             .map(move |(id, idxs)| {
-                let o0 = positions[idxs[0] as usize];
-                let o1 = positions[idxs[1] as usize];
-                let o2 = positions[idxs[2] as usize];
-                let e1 = o1 - o0;
-                let e2 = o2 - o0;
-                let onorm = Vec3::cross(&e1, e2).normalized();
-                let idxs = idxs.map(|idx| idx as _);
-                Tri {
-                    id: id as _,
-                    o: o0,
-                    e1,
-                    e2,
-                    onorm,
-                    otang: Tri::tangent(
-                        onorm,
-                        e1,
-                        e2,
-                        details.uvs.as_ref().map(|uvs| idxs.map(|idx| uvs[idx])),
-                    ),
+                let idxs = idxs.map(|i| i as usize);
+                Tri::new(
+                    id as _,
+                    positions[idxs[0]],
+                    positions[idxs[1]],
+                    positions[idxs[2]],
                     idxs,
-                    details: details.clone(),
-                }
+                    details.bcs.as_ref().map(|bcs| idxs.map(|i| bcs[i])),
+                    &details,
+                )
             })
             .collect()
     }
@@ -261,7 +248,7 @@ impl Mesh {
     }
 
     #[inline]
-    pub(in crate::engine) fn create(
+    pub fn create(
         id: u32,
         meshref: MeshReference,
         #[cfg(not(feature = "bvh"))] tris: Arc<[Tri]>,
@@ -271,8 +258,7 @@ impl Mesh {
         Self {
             id,
             oid: id,
-            cutout: meshref.cutout,
-            material: meshref.material,
+            properties: meshref.properties,
 
             wotrans,
             owtrans: meshref.owtrans,
@@ -300,7 +286,7 @@ pub(crate) struct Tri {
 struct TriData {
     normals: Option<Vec<Vec3>>,
     colors: Option<Vec<Vec3>>,
-    uvs: Option<Vec<[f32; 2]>>,
+    bcs: Option<Vec<[f32; 2]>>,
 }
 
 impl Primitive for Tri {
@@ -417,26 +403,66 @@ impl Primitive for Tri {
             wpos: Vec3::broadcast(f32::NAN),
             wdir: dir,
             wnorm: self.onorm,
-            opos: self.opos(hit.bc),
+            opos: self.opos(bc),
             t: hit.t,
-            uv: self.uvs().map_or(bc, |uvs| {
-                trilerp(bc, uvs.map(|[u, v]| Vec2::new(u, v))).into()
-            }),
+            uv: self
+                .uvs()
+                .map_or(bc, |uvs| trilerp(bc, uvs.map(Vec2::from)).into()),
             norm: self
                 .norms()
-                .map(|normals| trilerp(bc, normals).normalized())
-                .unwrap_or(self.onorm),
+                .map_or(self.onorm, |normals| trilerp(bc, normals).normalized()),
             wtang: self.otang,
             color: self
                 .colors()
-                .map(|colors| trilerp(bc, colors))
-                .unwrap_or(Vec3::broadcast(f32::NAN)),
-            material: Arc::new(Material::default()),
+                .map_or(Vec3::broadcast(f32::NAN), |colors| trilerp(bc, colors)),
+            properties: Arc::new(Properties::default()),
         }
     }
 }
 
 impl Tri {
+    #[inline]
+    fn new(
+        id: u32,
+        o0: Vec3,
+        o1: Vec3,
+        o2: Vec3,
+        idxs: [usize; 3],
+        bcs: Option<[[f32; 2]; 3]>,
+        details: &Arc<TriData>,
+    ) -> Self {
+        let e1 = o1 - o0;
+        let e2 = o2 - o0;
+        let onorm = Vec3::cross(&e1, e2).normalized();
+        let otang = 'otang: {
+            if let Some([st0, st1, st2]) = bcs {
+                let (du1, dv1) = (st1[0] - st0[0], st1[1] - st0[1]);
+                let (du2, dv2) = (st2[0] - st0[0], st2[1] - st0[1]);
+                let det = du1 * dv2 - dv1 * du2;
+                if det.abs() > 1e-12 {
+                    break 'otang ((e1 * dv2 - e2 * dv1) / det, (e2 * du1 - e1 * du2) / det);
+                }
+            }
+            let a = if onorm.x.abs() < 0.9 {
+                Vec3::unit_x()
+            } else {
+                Vec3::unit_y()
+            };
+            let dpdu = a.cross(onorm).normalized();
+            (dpdu, onorm.cross(dpdu))
+        };
+        Self {
+            id,
+            o: o0,
+            e1,
+            e2,
+            onorm,
+            otang,
+            idxs,
+            details: details.clone(),
+        }
+    }
+
     #[inline]
     pub(super) fn oposs(&self) -> [Vec3; 3] {
         [self.o, self.o + self.e1, self.o + self.e2]
@@ -458,7 +484,7 @@ impl Tri {
     #[inline]
     fn uvs(&self) -> Option<[[f32; 2]; 3]> {
         self.details
-            .uvs
+            .bcs
             .as_ref()
             .map(|uvs| self.idxs.map(|idx| uvs[idx]))
     }
@@ -475,37 +501,6 @@ impl Tri {
     #[inline]
     fn oarea2(&self) -> f32 {
         Vec3::cross(&self.e1, self.e2).mag()
-    }
-
-    /// The tangents of the triangle (p0, p1, p2), its vertices in world space
-    /// and in the order of its indices, from the texture coordinates of the
-    /// same three vertices (`None` when the mesh has none). With e1 = p1 - p0,
-    /// e2 = p2 - p0, (du1, dv1) = st1 - st0 and (du2, dv2) = st2 - st0:
-    ///   dPdu = (dv2 e1 - dv1 e2) / det, dPdv = (du1 e2 - du2 e1) / det,
-    ///   det = du1 dv2 - dv1 du2.
-    /// They are constant over the triangle, and they are not unit vectors: a
-    /// shader normalizes them. Without texture coordinates, or when det is 0
-    /// (a triangle that is a line in the texture), they are two unit vectors
-    /// perpendicular to the triangle's normal, so that a shader always gets a
-    /// frame. Returns (dPdu, dPdv).
-    fn tangent(onorm: Vec3, e1: Vec3, e2: Vec3, uvs: Option<[[f32; 2]; 3]>) -> (Vec3, Vec3) {
-        if let Some([st0, st1, st2]) = uvs {
-            let (du1, dv1) = (st1[0] - st0[0], st1[1] - st0[1]);
-            let (du2, dv2) = (st2[0] - st0[0], st2[1] - st0[1]);
-            let det = du1 * dv2 - dv1 * du2;
-            if det.abs() > 1e-12 {
-                return ((e1 * dv2 - e2 * dv1) / det, (e2 * du1 - e1 * du2) / det);
-            }
-        }
-        /* no st to go by: the frame about the triangle's normal */
-        let n = onorm;
-        let a = if n.x.abs() < 0.9 {
-            Vec3::new(1.0, 0.0, 0.0)
-        } else {
-            Vec3::new(0.0, 1.0, 0.0)
-        };
-        let dpdu = a.cross(n).normalized();
-        (dpdu, n.cross(dpdu))
     }
 }
 

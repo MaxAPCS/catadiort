@@ -4,11 +4,8 @@ use image::{ImageBuffer, Luma, Rgb32FImage, imageops};
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 use ultraviolet::{Rotor3, Vec2, Vec3};
 
-use super::Light;
-use crate::{
-    engine::{Sphere, ray},
-    utils::warp,
-};
+use super::{Light, Sphere};
+use crate::{engine::ray, utils::warp};
 
 const UNIFORM_PROB: f64 = 64f64.recip();
 const ONE_MINUS_EPSILON: f64 = 1. - f64::EPSILON;
@@ -142,6 +139,7 @@ impl Light for EnvironmentLight {
         -1.
     }
 
+    #[inline]
     fn densityinv(&self, _rpos: Vec3, dir: Vec3, _pos: Vec3, _norm: Vec3) -> f32 {
         self.densityinv(dir)
     }
@@ -244,6 +242,8 @@ impl EnvironmentLight {
         Self::Color(color)
     }
 }
+
+// == f64 Helpers ==
 
 #[inline]
 fn srgb_lum(pix: Vec3) -> f64 {

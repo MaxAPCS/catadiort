@@ -4,7 +4,7 @@ use ultraviolet::Vec2;
 use crate::utils::hashing::*;
 
 trait Sampler: Sync + Send {
-    fn pixel(x: u32, y: u32, n: u32, spp: u16, seed: u64) -> Self
+    fn pixel(x: u32, y: u32, n: u32, spp: u32, seed: u64) -> Self
     where
         Self: Sized;
     fn next1(&self) -> f32;
@@ -29,7 +29,7 @@ impl AnySampler {
         x: u32,
         y: u32,
         n: u32,
-        spp: u16,
+        spp: u32,
         seed: u64,
         sampler: crate::options::Sampler,
     ) -> Self {
@@ -89,7 +89,7 @@ impl Default for AnySampler {
 pub struct Center;
 impl Sampler for Center {
     #[inline]
-    fn pixel(_x: u32, _y: u32, _n: u32, _spp: u16, _seed: u64) -> Self
+    fn pixel(_x: u32, _y: u32, _n: u32, _spp: u32, _seed: u64) -> Self
     where
         Self: Sized,
     {
@@ -115,7 +115,7 @@ pub struct Independent {
     seed: u64,
 }
 impl Sampler for Independent {
-    fn pixel(x: u32, y: u32, n: u32, _spp: u16, seed: u64) -> Self
+    fn pixel(x: u32, y: u32, n: u32, _spp: u32, seed: u64) -> Self
     where
         Self: Sized,
     {
@@ -146,13 +146,13 @@ pub struct Stratified {
     seed: u64,
 
     spp: u32,
-    strata: (u16, u16),
+    strata: (u32, u32),
     index: u32,
     hash: u64,
     dimension: AtomicI32,
 }
 impl Sampler for Stratified {
-    fn pixel(x: u32, y: u32, n: u32, spp: u16, seed: u64) -> Self
+    fn pixel(x: u32, y: u32, n: u32, spp: u32, seed: u64) -> Self
     where
         Self: Sized,
     {
@@ -210,7 +210,7 @@ pub struct Halton {
     dimension: AtomicI32,
 }
 impl Sampler for Halton {
-    fn pixel(x: u32, y: u32, n: u32, _spp: u16, seed: u64) -> Self
+    fn pixel(x: u32, y: u32, n: u32, _spp: u32, seed: u64) -> Self
     where
         Self: Sized,
     {
@@ -244,7 +244,7 @@ pub struct Sobol {
     dimension: AtomicI32,
 }
 impl Sampler for Sobol {
-    fn pixel(x: u32, y: u32, n: u32, _spp: u16, seed: u64) -> Self
+    fn pixel(x: u32, y: u32, n: u32, _spp: u32, seed: u64) -> Self
     where
         Self: Sized,
     {

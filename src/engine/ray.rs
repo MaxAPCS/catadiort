@@ -1,7 +1,7 @@
 use ultraviolet::{Mat4, Vec3, Vec3x4};
 use wide::{CmpLe, CmpLt, f32x4, u32x4};
 
-use super::{Material, wider};
+use super::{Properties, wider};
 
 pub(super) struct Rayx4 {
     /// Worldspace Ray Origin
@@ -156,14 +156,14 @@ impl LightRay {
     /// Apply hit to radiance (fast-path)
     ///
     /// If hits are pre-cutout, use the slow path: `.hits.push()`
-    pub fn hit(&mut self, material: &Material) {
+    pub fn hit(&mut self, properties: &Properties) {
         #[cfg(feature = "shadow_tint")]
         {
-            self.radiance *= material.prop.albedo * material.prop.transmission;
+            self.radiance *= properties.material.albedo * properties.material.transmission;
         }
         #[cfg(not(feature = "shadow_tint"))]
         {
-            let _ = material;
+            let _ = properties;
             self.radiance = Vec3::zero();
         }
     }
