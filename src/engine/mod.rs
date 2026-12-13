@@ -19,7 +19,6 @@ pub(super) struct HitContext<'a> {
     wdir: Vec3,
     wnorm: Vec3,
     opos: Vec3,
-    t: f32,
 
     uv: (f32, f32),
     norm: Vec3,
@@ -88,20 +87,21 @@ impl Properties {
         if !hitcontext.color.x.is_nan() {
             matr.albedo = hitcontext.color;
         };
+        let norm = wider::copysign(hitcontext.norm, -hitcontext.wdir);
         let Some(shader) = self.shader else {
-            return (hitcontext.norm, matr);
+            return (norm, matr);
         };
         let mut ctx = RtShadeContext {
             P: hitcontext.wpos,
             Po: hitcontext.opos,
-            Ng: hitcontext.wnorm,
-            N: hitcontext.norm,
+            Ng: wider::copysign(hitcontext.wnorm, -hitcontext.wdir),
+            N: norm,
             dPdu: hitcontext.wtang.0,
             dPdv: hitcontext.wtang.1,
             u: hitcontext.uv.0,
             v: hitcontext.uv.1,
             I: hitcontext.wdir,
-            time: hitcontext.t,
+            time: 0.,
             depth: if depth == u16::MAX { -1 } else { depth as _ },
             params: self
                 .shaderparams
@@ -130,14 +130,14 @@ impl Properties {
         let mut ctx = RtShadeContext {
             P: hitcontext.wpos,
             Po: hitcontext.opos,
-            Ng: hitcontext.wnorm,
-            N: hitcontext.norm,
+            Ng: wider::copysign(hitcontext.wnorm, -hitcontext.wdir),
+            N: wider::copysign(hitcontext.norm, -hitcontext.wdir),
             dPdu: hitcontext.wtang.0,
             dPdv: hitcontext.wtang.1,
             u: hitcontext.uv.0,
             v: hitcontext.uv.1,
             I: hitcontext.wdir,
-            time: hitcontext.t,
+            time: 0.,
             depth: if depth == u16::MAX { -1 } else { depth as _ },
             params: self
                 .cutoutparams
@@ -145,6 +145,7 @@ impl Properties {
                 .map_or(core::ptr::null(), |p| p.as_ptr().cast()),
             m: matr,
         };
+        // cutout returns 0 where the surface does not exist
         unsafe { shader(&mut ctx) != 0 }
     }
 }

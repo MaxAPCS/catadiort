@@ -1,34 +1,8 @@
-use rayon::iter::{IntoParallelIterator, ParallelIterator};
-use std::sync::Arc;
-use ultraviolet::{Mat4, Vec2, Vec3};
-
-use super::{Light, Primitive, primitivemesh::*};
-use crate::engine::{Properties, integrators::RECAST_EPSILON, ray};
+use super::{primitivemesh::*, *};
+use crate::engine::integrators::RECAST_EPSILON;
 use crate::utils::{hashing::ONE_MINUS_EPSILON, warp};
 
-pub struct MeshLight {
-    properties: Arc<Properties>,
-
-    /// World to Object Transform
-    wotrans: Mat4,
-    /// Object to World Transform
-    owtrans: Mat4,
-    /// Object to World Dual Transform
-    owtrans_dual: Mat4,
-
-    /// Objectspace Triangles
-    pub otris: Arc<[Tri]>,
-    /// Worldspace cumulative Area
-    warea: Box<[f32]>,
-    /// Worldspace area-weighted Centroid
-    wcen: Vec3,
-    /// Worldspace Extent
-    wrad: f32,
-    /// Worldspace Normal (NaN if not flat)
-    wnorm: Vec3,
-}
-
-impl Light for MeshLight {
+impl Light for Mesh {
     fn rayto(&self, rwpos: Vec3, depth: u16, uv: Vec2) -> ray::LightRay {
         // Total Worldspace Area
         let twarea = *self.warea.last().unwrap();
@@ -67,11 +41,11 @@ impl Light for MeshLight {
             .partition_point(|&c| c <= swarea)
             .min(self.warea.len() - 1);
         // Sampled Objectspace Triangle
-        let sotri = &self.otris[sidx];
+        let sotri = &self.tris[sidx];
         // Previous Triangle Worldspace Area
         let pwarea = if sidx == 0 { 0. } else { self.warea[sidx - 1] };
 
-        // Sampled Triangle Barycentric Coordinates
+        // Sampled Triangle Barycentric Coordinaates
         let sbc = warp::sample_uniform_triangle(Vec2::new(
             ((swarea - pwarea) / (self.warea[sidx] - pwarea)).min(ONE_MINUS_EPSILON),
             uv.y,
@@ -111,7 +85,6 @@ impl Light for MeshLight {
             hit.wpos = swpos;
             hit.wdir = wdir;
             hit.wnorm = wnorm;
-            hit.t = wdst;
             hit.norm = self.owtrans_dual.transform_vec3(hit.norm).normalized();
             hit.wtang.0 = self.owtrans_dual.transform_vec3(hit.wtang.0);
             hit.wtang.1 = self.owtrans_dual.transform_vec3(hit.wtang.1);
@@ -144,73 +117,15 @@ impl Light for MeshLight {
         let twarea = *self.warea.last().unwrap();
         (twarea * norm.dot(rdir).abs()) / (rpos - pos).mag_sq()
     }
+
+    fn power(&self, _scene_radius: f32) -> f32 {
+        let area = *self.warea.last().unwrap();
+        core::f32::consts::PI * area * srgb_lum(self.properties.material.emission)
+    }
 }
-impl MeshLight {
-    pub fn from_emissive(triangles: Arc<[Tri]>, meshref: &MeshReference) -> Option<Self> {
-        if !meshref.properties.material.emits() || triangles.is_empty() {
-            return None;
-        }
 
-        let owtrans = meshref.owtrans;
-        let wotrans = owtrans.inversed();
-        let owtrans_dual = wotrans.transposed();
-
-        // Worldspace first normal
-        let wnorm0 = owtrans_dual.transform_vec3(triangles[0].onorm).normalized();
-        let mut flat = true;
-
-        // Worldspace vertices
-        let mut wverts = Vec::with_capacity(triangles.len() * 3);
-
-        // Worldspace area-accumulating triangles
-        let mut warea = Vec::with_capacity(triangles.len());
-        let mut awarea = 0.;
-
-        // Worldspace area-accumulating centroid
-        let mut awcen = Vec3::zero();
-
-        for tri in triangles.iter() {
-            let wv = tri.oposs().map(|v| owtrans.transform_point3(v));
-            let wperp = (wv[1] - wv[0]).cross(wv[2] - wv[0]);
-            let w2area = wperp.mag();
-
-            awarea += w2area / 2.;
-            warea.push(awarea);
-            awcen += (wv[0] + wv[1] + wv[2]) * (w2area / 6.);
-            wverts.extend_from_slice(&wv);
-
-            if w2area > 0. && (wperp / w2area).dot(wnorm0) <= 0.9998 {
-                flat = false;
-            }
-        }
-
-        // Worldspace centroid & extent
-        let wcen = awcen / awarea;
-        let wrad = wverts
-            .into_par_iter()
-            .fold(
-                || f32::NEG_INFINITY,
-                |arad2, wv| arad2.max((wv - wcen).mag_sq()),
-            )
-            .reduce(|| f32::NEG_INFINITY, f32::max)
-            .sqrt();
-
-        Some(Self {
-            properties: meshref.properties.clone(),
-
-            wotrans,
-            owtrans,
-            owtrans_dual,
-
-            otris: triangles,
-            warea: warea.into_boxed_slice(),
-            wcen,
-            wrad,
-            wnorm: if flat {
-                wnorm0
-            } else {
-                Vec3::broadcast(f32::NAN)
-            },
-        })
+impl Mesh {
+    pub fn islight(&self) -> bool {
+        self.properties.material.emits()
     }
 }

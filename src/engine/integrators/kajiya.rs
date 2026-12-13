@@ -58,7 +58,7 @@ impl Integrator for Kajiya {
         let mut children = [const { smallvec::SmallVec::new_const() }; 4];
         let rwpos = rays.pos;
         let rwdir = rays.dir;
-        let rdensityinv = rays.prev_densityinv;
+        let rdensityinv = rays.densityinv;
         let Some(hits) = rays.get() else {
             let wmis = if self.samplestrategy.onlybsdf() {
                 f32x4::ONE
@@ -78,7 +78,7 @@ impl Integrator for Kajiya {
                     },
                 )
             };
-            let contribs = wghs * wmis * world.sample_environmentx4(rwdir);
+            let contribs = wghs * wmis * world.env_colorx4(rwdir);
 
             debug_assert!(
                 contribs.as_array().iter().all(|c| c.is_finite().all()),
@@ -112,26 +112,22 @@ impl Integrator for Kajiya {
                 } else {
                     0.
                 };
-                contribs[i] = wghs[i] * wmis * world.sample_environment(rwdir[i]);
+                contribs[i] = wghs[i] * wmis * world.env_color(rwdir[i]);
                 continue;
             }
 
             // Shade
-            let mut hitc = world.context(rwdir[i], &hit);
-            hitc.norm = wider::copysign(hitc.norm, -hitc.wdir);
+            let hitc = world.context(rwdir[i], &hit);
             let (norm, matr) = hitc.shade(depth);
-            // norm flip against wdir
-            let norm = wider::copysign(norm.normalized(), -hitc.wdir);
-            // wnorm flip against wdir (to norm)
-            let wnorm = wider::copysign(hitc.wnorm, -hitc.wdir);
-            // wnorm against wdir?
             let entering = hitc.wnorm.dot(hitc.wdir) <= 0.;
+            let wnorm = wider::copysign(hitc.wnorm, -hitc.wdir);
 
             if self.samplestrategy.dobsdf() || rdensityinv[i].is_nan() {
                 // Compute Emission
-                if entering && matr.emits() {
+                if matr.emits() {
+                    // 285 entering &&
                     let lightdensityinv = world
-                        .light_densityinv(hit.prim, hit.tri, rwpos[i], rwdir[i], hitc.wpos, wnorm);
+                        .light_densityinv(hit.prim, hit.tri, rwpos[i], rwdir[i], hitc.wpos, norm);
                     let wmis = if self.samplestrategy.onlybsdf()
                         || lightdensityinv.is_nan()
                         || rdensityinv[i].is_nan()
@@ -163,7 +159,7 @@ impl Integrator for Kajiya {
                 // Sample Lights
                 if bsdf.has_non_delta() {
                     'light: {
-                        let mut nr = world.brightray(&hitc.wpos, depth + 1, lightidx, lightuv);
+                        let mut nr = world.brightray(hitc.wpos, depth + 1, lightidx, lightuv);
                         if nr.occluded() {
                             break 'light;
                         }
@@ -180,10 +176,9 @@ impl Integrator for Kajiya {
                         };
                         let costheta = nr.dir.dot(norm).abs();
 
-                        nr.pos += wider::copysign(wnorm, nr.dir) * RECAST_EPSILON;
-                        nr.max_t -= 0.01; // don't touch the magic number.
-
+                        nr.offset(wnorm);
                         world.obstruct(&mut nr, u16::MAX);
+
                         contribs[i] +=
                             wghs[i] * wmis * bsdfthru * costheta * nr.densityinv * nr.get()
                     }

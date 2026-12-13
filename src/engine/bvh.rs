@@ -14,7 +14,7 @@ const BOX_PAD: f32 = 1.0 + 4.0 * f32::EPSILON;
 const NUM_BINS: usize = 16;
 
 pub(crate) struct BVH<P: Primitive> {
-    pub primitives: Box<[P]>,
+    primitives: Box<[P]>,
     nodes: Vec<Node>,
 }
 
@@ -35,7 +35,6 @@ impl<P: Primitive + Send> BVH<P> {
         Self { primitives, nodes }
     }
 
-    // TODO make parallel
     fn build(
         primitives: &mut [P],
         prim_geom: &mut [(Bounds, Vec3)],
@@ -51,31 +50,49 @@ impl<P: Primitive + Send> BVH<P> {
         }
 
         let idx = nodes.len() as u32;
-        if primitives.len() <= LEAF_SIZE {
-            nodes.push(Node {
-                bounds,
-                kind: NodeKind::Leaf {
-                    start: start as u32,
-                    len: unsafe { NonZeroU32::new_unchecked(primitives.len() as _) },
-                },
-            });
-        } else {
-            let (axis, split) = split_primitive(primitives, prim_geom, &centroid_bounds, midpoint);
-            let primitives = primitives.split_at_mut(split);
-            let prim_geom = prim_geom.split_at_mut(split);
+        nodes.push(Node {
+            bounds,
+            kind: NodeKind::Leaf {
+                start: start as u32,
+                len: unsafe { NonZeroU32::new_unchecked(primitives.len() as _) },
+            },
+        });
 
-            let lft = Self::build(primitives.0, prim_geom.0, nodes, start, midpoint);
-            let rgh = Self::build(primitives.1, prim_geom.1, nodes, start + split, midpoint);
-            debug_assert_eq!(lft, idx + 1);
-            nodes.push(Node {
-                bounds,
-                kind: NodeKind::Internal {
-                    rgh,
-                    axis: Axis::from(axis),
-                },
-            });
+        if primitives.len() <= LEAF_SIZE {
+            return idx;
         }
+
+        let (axis, split) = split_primitive(primitives, prim_geom, &centroid_bounds, midpoint);
+        let primitives = primitives.split_at_mut(split);
+        let prim_geom = prim_geom.split_at_mut(split);
+
+        let lft = Self::build(primitives.0, prim_geom.0, nodes, start, midpoint);
+        let rgh = Self::build(primitives.1, prim_geom.1, nodes, start + split, midpoint);
+        debug_assert_eq!(lft, idx + 1);
+        nodes[idx as usize].kind = NodeKind::Internal {
+            rgh,
+            axis: Axis::from(axis),
+        };
         idx
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.primitives.len()
+    }
+
+    #[inline]
+    pub fn iter<'a>(&'a self) -> core::slice::Iter<'a, P> {
+        self.primitives.iter()
+    }
+}
+
+impl<P: Primitive> core::ops::Index<usize> for BVH<P> {
+    type Output = P;
+
+    #[inline]
+    fn index(&self, index: usize) -> &Self::Output {
+        self.primitives.index(index)
     }
 }
 
@@ -107,7 +124,8 @@ impl<P: Primitive> Primitive for BVH<P> {
         let mut stack = smallvec::SmallVec::<[u32; 64]>::from_slice(&[0]);
         while let Some(idx) = stack.pop() {
             let node = &self.nodes[idx as usize];
-            if !node.bounds.intersect(ray, dirinv.as_array()) {
+            let ixt = node.bounds.intersect(ray.pos, dirinv);
+            if ixt.is_nan() || !ray.mask(ixt) {
                 continue;
             }
             match node.kind {
@@ -137,8 +155,8 @@ impl<P: Primitive> Primitive for BVH<P> {
         let mut stack = smallvec::SmallVec::<[u32; 64]>::from_slice(&[0]);
         while let Some(idx) = stack.pop() {
             let node = &self.nodes[idx as usize];
-            let ixt = node.bounds.intersectx4(rays, dirinv.as_array());
-            if ixt.is_nan().all() {
+            let ixt = node.bounds.intersectx4(rays.pos, dirinv);
+            if rays.mask(ixt).none() {
                 continue;
             }
             match node.kind {
@@ -223,29 +241,34 @@ struct Bounds {
 }
 
 impl Bounds {
-    fn intersect(&self, ray: &ray::LightRay, dirinv: &[f32; 3]) -> bool {
+    /// Returns: near hit t, or NaN
+    fn intersect(&self, pos: Vec3, dirinv: Vec3) -> f32 {
         let (mut 近, mut 远) = (f32::NEG_INFINITY, f32::INFINITY);
         for axis in 0..3 {
-            let tl = (self.min[axis] - ray.pos[axis]) * dirinv[axis];
-            let th = (self.max[axis] - ray.pos[axis]) * dirinv[axis];
+            let tl = (self.min[axis] - pos[axis]) * dirinv[axis];
+            let th = (self.max[axis] - pos[axis]) * dirinv[axis];
             近 = 近.max(tl.min(th));
             远 = 远.min(tl.max(th));
         }
         远 *= BOX_PAD;
-        (近 <= 远) && (0. <= 远) && (近 < ray.max_t)
+        if (近 <= 远) && (0. <= 远) {
+            近
+        } else {
+            f32::NAN
+        }
     }
 
     /// Returns: near hit t, or NaN
-    fn intersectx4(&self, ray: &ray::Rayx4, dirinv: &[f32x4; 3]) -> f32x4 {
+    fn intersectx4(&self, pos: Vec3x4, dirinv: Vec3x4) -> f32x4 {
         let (mut 近, mut 远) = (f32x4::splat(f32::NEG_INFINITY), f32x4::splat(f32::INFINITY));
         for axis in 0..3 {
-            let tl = (self.min[axis] - ray.pos[axis]) * dirinv[axis];
-            let th = (self.max[axis] - ray.pos[axis]) * dirinv[axis];
+            let tl = (self.min[axis] - pos[axis]) * dirinv[axis];
+            let th = (self.max[axis] - pos[axis]) * dirinv[axis];
             近 = 近.max(tl.min(th));
             远 = 远.min(tl.max(th));
         }
         远 *= f32x4::splat(BOX_PAD);
-        let m = 近.cmp_le(远) & 远.cmp_ge(f32x4::ZERO) & ray.mask(近);
+        let m = 近.cmp_le(远) & 远.cmp_ge(f32x4::ZERO);
         m.blend(近, wider::f32x4_NAN)
     }
 
@@ -411,7 +434,11 @@ fn pair_partition_unstable_by<T, U, F>(a: &mut [T], b: &mut [U], mut pred: F) ->
 where
     F: FnMut(&T, &U) -> bool,
 {
-    debug_assert_eq!(a.len(), b.len(), "slices must be the same length");
+    debug_assert_eq!(
+        a.len(),
+        b.len(),
+        "pair_partition_unstable_by called with unequal slices"
+    );
 
     let mut lo = 0;
     let mut hi = a.len();

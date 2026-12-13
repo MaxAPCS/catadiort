@@ -117,7 +117,7 @@ mod variant {
 
     use crate::{
         api::RtMaterial,
-        utils::{bsdf, ggx_albedo, roughdielectric, warp},
+        utils::{bsdf, ggx_albedo, roughdielectric, srgb_lum, warp},
     };
 
     /// Below this alpha (roughness^2) a lobe is a mirror, a delta (HW4 handout).
@@ -130,6 +130,7 @@ mod variant {
 
         /// lobe has infinity
         fn alldelta(&self) -> bool;
+        #[cfg(test)]
         fn delta_masses(&self, 出: Vec3) -> (Vec3, Vec3);
 
         /// Arguments:
@@ -184,6 +185,7 @@ mod variant {
             }
         }
 
+        #[cfg(test)]
         fn delta_masses(&self, 出: Vec3) -> (Vec3, Vec3) {
             match self {
                 Self::UncoatConductive(v) => v.delta_masses(出),
@@ -253,6 +255,7 @@ mod variant {
         fn alldelta(&self) -> bool {
             self.pigment == Vec3::zero()
         }
+        #[cfg(test)]
         fn delta_masses(&self, _出: Vec3) -> (Vec3, Vec3) {
             (Vec3::zero(), Vec3::zero())
         }
@@ -320,6 +323,7 @@ mod variant {
         fn alldelta(&self) -> bool {
             false
         }
+        #[cfg(test)]
         fn delta_masses(&self, _出: Vec3) -> (Vec3, Vec3) {
             (Vec3::zero(), Vec3::zero())
         }
@@ -435,6 +439,7 @@ mod variant {
         fn alldelta(&self) -> bool {
             self.pigment == Vec3::zero()
         }
+        #[cfg(test)]
         fn delta_masses(&self, 出: Vec3) -> (Vec3, Vec3) {
             (schlick(self.specular, 出.z), Vec3::zero())
         }
@@ -517,6 +522,7 @@ mod variant {
         fn alldelta(&self) -> bool {
             false
         }
+        #[cfg(test)]
         fn delta_masses(&self, _出: Vec3) -> (Vec3, Vec3) {
             (Vec3::zero(), Vec3::zero())
         }
@@ -607,6 +613,7 @@ mod variant {
         fn alldelta(&self) -> bool {
             self.pigment == Vec3::zero() || self.transmission == 1.
         }
+        #[cfg(test)]
         fn delta_masses(&self, 出: Vec3) -> (Vec3, Vec3) {
             let fresnel = fresnel(self.ior, self.entering, 出.z).2;
             (
@@ -717,11 +724,6 @@ mod variant {
         );
         (cos as f32, nu_r as f32, (0.5 * (rs * rs + rp * rp)) as f32)
     }
-
-    #[inline]
-    fn srgb_lum(c: Vec3) -> f32 {
-        0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z
-    }
 }
 
 pub struct Bsdf {
@@ -828,7 +830,6 @@ impl Bsdf {
 
     /// Whether any lobe is not a delta, so that next-event estimation can
     /// reach it (delta BSDFs skip NEE; HW4 handout).
-    #[allow(dead_code)] // until your kajiya calls it
     pub fn has_non_delta(&self) -> bool {
         !self.variant.alldelta()
     }
@@ -838,12 +839,14 @@ impl Bsdf {
     /// transmits (the transmitted mass as power, without the (eta_i /
     /// eta_t)^2 of its radiance). For --bsdftest, which sums them with the
     /// finite part's albedo.
+    #[cfg(test)]
     pub fn delta_masses(&self, wo: Vec3) -> (Vec3, Vec3) {
         self.variant.delta_masses(wo)
     }
 }
 
-pub mod test {
+#[cfg(test)]
+mod test {
     //! bsdftest.rs: --bsdftest [N] (HW4 handout), given complete: the checks
     //! of each BSDF's energy and of its sampling against its pdf, N samples a
     //! row (default 400,000). For every model at several roughnesses and
@@ -858,16 +861,13 @@ pub mod test {
 
     use super::{Bsdf, MIRROR_ALPHA};
     use crate::api::RtMaterial;
-    use crate::options::Options;
+    use crate::options::Sampler;
     use crate::utils::ggx_albedo::{ggx_albedo, ggx_albedo_average};
     use crate::utils::samplers::AnySampler;
+    use crate::utils::srgb_lum;
     use ultraviolet::Vec3;
 
     const PI: f32 = 3.14159265358979323846;
-
-    fn luminance(c: Vec3) -> f32 {
-        0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z
-    }
 
     /// The exact Fresnel reflectance of a smooth dielectric for unpolarized
     /// light arriving at cos(theta_i) from the side of index eta_i; 1 under
@@ -1102,7 +1102,7 @@ pub mod test {
                 let wi = Vec3::new(s * phi.cos() as f32, s * phi.sin() as f32, z);
                 let p = bsdf.pdf(wo, wi) as f64;
                 pdf_integral += p * d_omega;
-                albedo += (luminance(bsdf.eval(wo, wi)) * z.abs()) as f64
+                albedo += (srgb_lum(bsdf.eval(wo, wi)) * z.abs()) as f64
                     * d_omega
                     * if z < 0.0 { below_scale } else { 1.0 };
                 if let Some(bins) = bins.as_deref_mut() {
@@ -1149,21 +1149,20 @@ pub mod test {
         let mut expected = vec![0.0f64; BINS_T * BINS_P];
         let (pdf_integral, finite) = integrate_finite(&bsdf, wo, Some(&mut expected), 1.0);
         let (reflected, _transmitted) = bsdf.delta_masses(wo);
-        let albedo = finite + luminance(reflected) as f64;
+        let albedo = finite + srgb_lum(reflected) as f64;
 
         let mut observed = vec![0.0f64; expected.len()];
         let (mut refused, mut deltas) = (0, 0);
         let mut throughput = 0.0f64;
         for k in 0..count {
-            let sampler =
-                AnySampler::pixel(k as _, 1, 0, 1, seed, crate::options::Sampler::Independent);
+            let sampler = AnySampler::pixel(k as _, 1, 0, 1, seed, Sampler::Independent);
             let u1 = sampler.next1();
             let u2 = sampler.next2();
             let Some(bs) = bsdf.sample(wo, u1, u2) else {
                 refused += 1;
                 continue;
             };
-            throughput += (luminance(bs.f) * bs.wi.z.abs() / bs.pdf) as f64;
+            throughput += (srgb_lum(bs.f) * bs.wi.z.abs() / bs.pdf) as f64;
             if bs.delta {
                 deltas += 1; /* the mirror: not on the pdf's grid */
                 continue;
@@ -1268,21 +1267,20 @@ pub mod test {
             eta_scale,
         );
         let (reflected, transmitted) = bsdf.delta_masses(wo);
-        let total = finite + luminance(reflected) as f64 + luminance(transmitted) as f64;
+        let total = finite + srgb_lum(reflected) as f64 + srgb_lum(transmitted) as f64;
 
         let mut observed = vec![0.0f64; expected.len()];
         let (mut reflects, mut refused, mut deltas) = (0, 0, 0);
         let (mut power, mut power2) = (0.0f64, 0.0f64);
         for k in 0..count {
-            let sampler =
-                AnySampler::pixel(k as _, 2, 0, 1, seed, crate::options::Sampler::Independent);
+            let sampler = AnySampler::pixel(k as _, 2, 0, 1, seed, Sampler::Independent);
             let u1 = sampler.next1();
             let u2 = sampler.next2();
             let Some(bs) = bsdf.sample(wo, u1, u2) else {
                 refused += 1;
                 continue;
             };
-            let mut w = (luminance(bs.f) * bs.wi.z.abs() / bs.pdf) as f64;
+            let mut w = (srgb_lum(bs.f) * bs.wi.z.abs() / bs.pdf) as f64;
             if bs.wi.z < 0.0 {
                 w *= eta_scale;
             }
@@ -1341,8 +1339,8 @@ pub mod test {
             if entering { "outside" } else { "inside" },
             degrees as f64,
             fresnel as f64,
-            luminance(reflected) as f64,
-            luminance(transmitted) as f64,
+            srgb_lum(reflected) as f64,
+            srgb_lum(transmitted) as f64,
             finite,
             total,
             expect,
@@ -1426,29 +1424,34 @@ pub mod test {
         }
     }
 
-    /// The number an argument starts with, 0 if it starts with none.
-    fn leading_int(s: &str) -> i32 {
-        let digits: String = s
-            .trim_start()
-            .chars()
-            .take_while(|c| c.is_ascii_digit())
-            .collect();
-        digits.parse().unwrap_or(0)
+    /// The sample count (default 400,000, overridable with `BSDF_TEST_N`).
+    fn test_count() -> i32 {
+        std::env::var("BSDF_TEST_N")
+            .ok()
+            .and_then(|s| s.parse::<i32>().ok())
+            .filter(|&n| n > 0)
+            .unwrap_or(400000)
     }
 
-    /// --bsdftest [N] (HW4 handout): every opaque model at several
-    /// roughnesses and angles, N samples each (default 400,000), the white
-    /// pigments expecting exactly 1, the closed form at alpha 1, F0 1, the
-    /// other models the reference renderer's albedo; then the transmissive
+    /// The sample seed (default 0, overridable with `BSDF_TEST_SEED`), so a
+    /// lone chi-square failure can be retried with another seed.
+    fn test_seed() -> u64 {
+        std::env::var("BSDF_TEST_SEED")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0)
+    }
+
+    /// The HW4 handout's BSDF test: every opaque model at several roughnesses
+    /// and angles, N samples each (default 400,000), the white pigments
+    /// expecting exactly 1, the closed form at alpha 1, F0 1, the other
+    /// models the reference renderer's albedo; then the transmissive
     /// materials, the smooth interface's deltas and the pigment under it,
     /// from both sides.
-    pub fn run_bsdf_test(o: &Options) -> i32 {
-        let mut count = 400000;
-        for a in &o.bsdf_test_args {
-            if leading_int(a) > 0 {
-                count = leading_int(a);
-            }
-        }
+    #[test]
+    fn bsdf_test() {
+        let count = test_count();
+        let seed = test_seed();
 
         const ONE: [f64; 4] = [1.0; 4];
         const HALF: [f64; 4] = [0.5; 4];
@@ -1611,7 +1614,7 @@ pub mod test {
         let mut failed = 0;
         for c in &cases {
             for a in 0..4 {
-                if !test_one(c, a, count, o.seed) {
+                if !test_one(c, a, count, seed) {
                     failed += 1;
                 }
             }
@@ -1751,8 +1754,7 @@ pub mod test {
         for c in &glass {
             for side in 0..2 {
                 for a in 0..5 {
-                    if !test_dielectric(c, side == 0, GLASS_ANGLES[a], side * 5 + a, count, o.seed)
-                    {
+                    if !test_dielectric(c, side == 0, GLASS_ANGLES[a], side * 5 + a, count, seed) {
                         failed += 1;
                     }
                 }
@@ -1762,11 +1764,11 @@ pub mod test {
         println!(
             "\n{}",
             if failed > 0 {
-                "SOME TESTS FAILED (a lone chi-square failure with p near 1e-4 can be chance: rerun with another --seed)"
+                "SOME TESTS FAILED (a lone chi-square failure with p near 1e-4 can be chance: rerun with another BSDF_TEST_SEED)"
             } else {
                 "all pass"
             }
         );
-        if failed > 0 { 1 } else { 0 }
+        assert_eq!(failed, 0, "{} BSDF test(s) failed", failed);
     }
 }

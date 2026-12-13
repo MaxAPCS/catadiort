@@ -1,10 +1,3 @@
-//! options.rs: the options the command line sets (cmdline.rs) and the renderer
-//! reads at rtWorldEnd, and RT_HOMEWORK. Every option overrides what the
-//! scene file set, so the benchmark and the studies can be scripted without
-//! editing scenes; the "unset" value means "as the scene said". Complete;
-//! the twin of the C++ kit's options.h. Nothing to change here but
-//! RT_HOMEWORK, once per homework.
-
 use std::num::NonZeroU16;
 use std::sync::RwLock;
 
@@ -301,6 +294,8 @@ pub struct Options {
     pub env_uniform: bool,
     /// --bvh sah|midpoint
     pub bvh_midpoint: bool,
+    /// --light-sampling importance|uniform [kajiya]
+    pub light_importance: bool,
 
     /// --width W
     pub width: Option<NonZeroU16>,
@@ -338,8 +333,6 @@ pub struct Options {
     pub warp: String, /* --warptest WARP N [PARAM] (HW3): the warp, "" when not testing one */
     pub warp_count: i32, /*   how many samples to print */
     pub warp_param: f32, /*   uniform_cone's cosThetaMax, phong's exponent or ggx's alpha; 0 for the others */
-    pub bsdf_test: bool, /* --bsdftest [ARG ...] (HW4): check the BSDFs instead of rendering */
-    pub bsdf_test_args: Vec<String>, /* the arguments after it, up to the next option */
 }
 
 impl Options {
@@ -356,6 +349,7 @@ impl Options {
             strategy: SampleStrategy::default(),
             env_uniform: false,
             bvh_midpoint: false,
+            light_importance: false,
             width: None,
             height: None,
             spp: None,
@@ -374,8 +368,6 @@ impl Options {
             warp: String::new(),
             warp_count: 0,
             warp_param: 0.,
-            bsdf_test: false,
-            bsdf_test_args: Vec::new(),
         }
     }
 }

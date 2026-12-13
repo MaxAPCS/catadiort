@@ -60,7 +60,7 @@ impl Integrator for Cook {
         let mut children = [const { smallvec::SmallVec::new_const() }; 4];
         let rwdir = rays.dir;
         let Some(hits) = rays.get() else {
-            return ((wghs * world.sample_environmentx4(rwdir)).into(), children);
+            return ((wghs * world.env_colorx4(rwdir)).into(), children);
         };
 
         let mut contribs = [Vec3::zero(); 4];
@@ -70,18 +70,14 @@ impl Integrator for Cook {
         for (i, hit) in hits.into_iter().enumerate() {
             let wgh = wghs[i];
             if hit.t.is_nan() {
-                contribs[i] = wgh * world.sample_environment(rwdir[i]);
+                contribs[i] = wgh * world.env_color(rwdir[i]);
                 continue;
             }
 
             // Shade
             let mut hit = world.context(rwdir[i], &hit);
-            hit.norm = wider::copysign(hit.norm, -hit.wdir);
             let (norm, matr) = hit.shade(depth);
-
-            // Normal Convention
-            // norm flip against wdir
-            hit.norm = wider::copysign(norm.normalized(), -hit.wdir);
+            hit.norm = norm;
             // norm flip to wnorm
             let normf = wider::copysign(hit.norm, hit.wnorm);
             // wnorm is against wdir? (to norm?)
@@ -195,15 +191,10 @@ impl Integrator for Cook {
                     if nr.occluded() || hit.norm.dot(nr.dir) <= 0. || wnormf.dot(nr.dir) <= 0. {
                         continue;
                     }
-                    let lpos = nr.pos + nr.dir * nr.max_t;
-                    nr.pos += wider::copysign(hit.wnorm, nr.dir) * RECAST_EPSILON;
-                    if nr.max_t.is_finite() {
-                        let ldir = lpos - nr.pos;
-                        let ldst = ldir.mag();
-                        nr.dir = ldir / ldst;
-                        nr.max_t = ldst - RECAST_EPSILON;
-                    }
+
+                    nr.offset(hit.wnorm);
                     world.obstruct(&mut nr, u16::MAX);
+
                     if nr.occluded() {
                         continue;
                     }

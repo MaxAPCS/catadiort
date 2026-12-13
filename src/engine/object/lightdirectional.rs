@@ -1,7 +1,4 @@
-use ultraviolet::{Vec2, Vec3};
-
-use super::Light;
-use crate::engine::ray::LightRay;
+use super::*;
 
 pub struct DirectionalLight {
     pub dir: Vec3,
@@ -10,7 +7,12 @@ pub struct DirectionalLight {
 
 impl Light for DirectionalLight {
     #[inline]
-    fn rayto(&self, pos: Vec3, _: u16, _: Vec2) -> LightRay {
-        LightRay::new_delta(pos, -self.dir, f32::INFINITY, self.irradiance)
+    fn rayto(&self, pos: Vec3, _: u16, _: Vec2) -> ray::LightRay {
+        ray::LightRay::new_delta(pos, -self.dir, f32::INFINITY, self.irradiance)
+    }
+
+    #[inline]
+    fn power(&self, scene_radius: f32) -> f32 {
+        core::f32::consts::PI * scene_radius * scene_radius * srgb_lum(self.irradiance)
     }
 }

@@ -57,7 +57,7 @@ impl Primitive for Sphere {
 
         {
             let t1 = (-b - discrim.sqrt()) / a;
-            if t1 >= ray.max_t {
+            if !ray.mask(t1) {
                 return;
             }
             if t1 > 0. {
@@ -71,7 +71,6 @@ impl Primitive for Sphere {
                             wdir: ray.dir,
                             wnorm: wnorm1,
                             opos: opos1,
-                            t: t1,
                             uv: Self::bc(opos1),
                             norm: wnorm1,
                             wtang: Self::wtang(opos1),
@@ -93,7 +92,7 @@ impl Primitive for Sphere {
 
         {
             let t2 = (-b + discrim.sqrt()) / a;
-            if t2 >= ray.max_t {
+            if !ray.mask(t2) {
                 return;
             }
             if t2 > 0. {
@@ -107,7 +106,6 @@ impl Primitive for Sphere {
                             wdir: ray.dir,
                             wnorm: wnorm2,
                             opos: opos2,
-                            t: t2,
                             uv: Self::bc(opos2),
                             norm: wnorm2,
                             wtang: Self::wtang(opos2),
@@ -189,7 +187,6 @@ impl Primitive for Sphere {
             wdir: dir,
             wnorm,
             opos,
-            t: hit.t,
             uv: hit.bc,
             norm: wnorm,
             wtang: Self::wtang(opos),
@@ -233,7 +230,6 @@ impl Sphere {
                         wpos: wpos[i],
                         wdir: wdir[i],
                         wnorm: wnorm[i],
-                        t: t[i],
                         opos: opos[i],
                         norm: wnorm[i],
                         wtang: (ut[i], vt[i]),

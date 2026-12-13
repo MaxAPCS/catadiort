@@ -207,8 +207,6 @@ pub fn write_srgb(
     Ok(path)
 }
 
-/// Portable float map: "PF", the size, a negative scale (meaning
-/// little-endian), then the rows bottom to top, three floats per pixel.
 pub fn write_pfm(
     path: &str,
     w: usize,
@@ -218,16 +216,11 @@ pub fn write_pfm(
     let path = format!("{}.pfm", path);
     let file = std::fs::File::create(&path)?;
     let mut out = std::io::BufWriter::new(file);
+    #[cfg(target_endian = "little")]
     write!(out, "PF\n{} {}\n-1.0\n", w, h)?;
+    #[cfg(not(target_endian = "little"))]
+    write!(out, "PF\n{} {}\n1.0\n", w, h)?;
     for y in (0..h).rev() {
-        #[cfg(not(target_endian = "little"))]
-        out.write_all(
-            &rgb[y * w..(y + 1) * w]
-                .iter()
-                .flat_map(|v| v.as_array().iter().flat_map(|v| v.to_le_bytes()))
-                .collect::<Vec<_>>(),
-        )?;
-        #[cfg(target_endian = "little")]
         out.write_all(bytemuck::cast_slice(&rgb[y * w..(y + 1) * w]))?;
     }
     out.flush()?;

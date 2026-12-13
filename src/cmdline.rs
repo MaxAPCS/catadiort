@@ -459,16 +459,9 @@ fn read_options(args: &[String], tables: &[SceneTable]) -> Option<String> {
                     o.warp_param = number(a, value_of(args, &mut i, a));
                 }
             }
-            "--bsdftest" => {
-                /* Everything up to the next option is the renderer's to read,
-                 * so the BSDF tests can take what HW4 needs without a change
-                 * here. */
-                o.bsdf_test = true;
-                while i + 1 < args.len() && !args[i + 1].starts_with("--") {
-                    i += 1;
-                    o.bsdf_test_args.push(args[i].clone());
-                }
-            }
+            "--bsdftest" => fail(
+                "Please use `cargo test` instead. Set parameters with BSDF_TEST_N and BSDF_TEST_SEED",
+            ),
             "--ISstrategy" | "--strategy" => {
                 let s = value_of(args, &mut i, a);
                 match s.try_into() {
@@ -491,6 +484,16 @@ fn read_options(args: &[String], tables: &[SceneTable]) -> Option<String> {
                     "sah" => o.bvh_midpoint = false,
                     "midpoint" => o.bvh_midpoint = true,
                     s => fail(&format!("--bvh: sah or midpoint, not '{}'", s)),
+                };
+            }
+            "--light-sampling" => {
+                match value_of(args, &mut i, a) {
+                    "importance" => o.light_importance = true,
+                    "uniform" => o.light_importance = false,
+                    s => fail(&format!(
+                        "--light-sampling: importance or uniform, not '{}'",
+                        s
+                    )),
                 };
             }
             "--help" | "-h" => {
@@ -558,23 +561,11 @@ pub fn parse_command_line(args: &[String], tables: &[SceneTable]) -> String {
      * --bsdftest [ARG ...] (HW4), one at a time and with no scene. The
      * renderer defines both (rt.rs); its exit code is ours. */
     let o = crate::options::OPTIONS.read().unwrap();
-    if !o.warp.is_empty() || o.bsdf_test {
-        let test = if o.bsdf_test {
-            "--bsdftest"
-        } else {
-            "--warptest"
-        };
-        if !o.warp.is_empty() && o.bsdf_test {
-            fail("--warptest and --bsdftest: one test at a time");
-        }
+    if !o.warp.is_empty() {
         if let Some(s) = &scene {
-            fail(&format!("{} renders nothing: drop '{}'", test, s));
+            fail(&format!("--warptest renders nothing: drop '{}'", s));
         }
-        std::process::exit(if o.bsdf_test {
-            crate::utils::bsdf::test::run_bsdf_test(&o)
-        } else {
-            crate::utils::warp::test::run_warp_test(&o)
-        });
+        std::process::exit(crate::utils::warp::test::run_warp_test(&o));
     }
 
     let Some(scene) = scene else {

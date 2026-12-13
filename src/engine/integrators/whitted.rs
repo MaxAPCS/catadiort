@@ -42,7 +42,7 @@ impl Integrator for Whitted {
         let mut children = [const { smallvec::SmallVec::new_const() }; 4];
         let rwdir = rays.dir;
         let Some(hits) = rays.get() else {
-            return ((wghs * world.sample_environmentx4(rwdir)).into(), children);
+            return ((wghs * world.env_colorx4(rwdir)).into(), children);
         };
 
         let mut contribs = [Vec3::zero(); 4];
@@ -56,46 +56,33 @@ impl Integrator for Whitted {
                 continue;
             }
             if hit.t.is_nan() {
-                contribs[i] = wgh * world.sample_environment(rwdir[i]);
+                contribs[i] = wgh * world.env_color(rwdir[i]);
                 continue;
             }
 
             // Shade
-            let mut hit = world.context(rwdir[i], &hit);
-            hit.norm = wider::copysign(hit.norm, -hit.wdir);
+            let hit = world.context(rwdir[i], &hit);
             let (norm, matr) = hit.shade(depth);
-            hit.norm = wider::copysign(norm.normalized(), -hit.wdir); // write back shader norms
+            let entering = hit.wnorm.dot(hit.wdir) <= 0.;
+            let wnorm = wider::copysign(hit.wnorm, -hit.wdir);
 
             // Color
             let alpha = (matr.roughness * matr.roughness).clamp(0.05, 1.);
             let phongexp = (2. / (alpha * alpha) - 2.).max(1.);
             let mut diffuse = Vec3::zero();
             let mut specular = Vec3::zero();
-            let neerays = world.shadowrays(hit.wpos).filter_map(|mut sr| {
-                if sr.occluded() || hit.norm.dot(sr.dir) <= 0.0 {
-                    return None;
+            for mut nr in world.shadowrays(hit.wpos) {
+                if nr.occluded() || nr.dir.dot(wnorm) <= 0. {
+                    continue;
                 }
-                let lpos = sr.pos + sr.dir * sr.max_t;
-                sr.pos += wider::copysign(hit.wnorm, sr.dir) * RECAST_EPSILON;
-                if sr.max_t.is_finite() {
-                    let ldir = lpos - sr.pos;
-                    let ldst = ldir.mag();
-                    sr.dir = ldir / ldst;
-                    sr.max_t = ldst - RECAST_EPSILON;
-                }
-                world.obstruct(&mut sr, u16::MAX);
-                if sr.occluded() { None } else { Some(sr) }
-            });
-            for nr in neerays {
-                let nwdir = nr.dir;
+
+                nr.offset(wnorm);
+                world.obstruct(&mut nr, u16::MAX);
+
+                let nrdir = nr.dir;
                 let nirradiance = nr.get();
-                diffuse += nirradiance * nwdir.dot(hit.norm).max(0.);
-                specular += nirradiance
-                    * nwdir
-                        .reflected(hit.norm)
-                        .dot(hit.wdir)
-                        .max(0.)
-                        .powf(phongexp)
+                diffuse += nirradiance * nrdir.dot(norm).max(0.);
+                specular += nirradiance * nrdir.reflected(norm).dot(hit.wdir).max(0.).powf(phongexp)
             }
             contribs[i] = wgh
                 * ((1. - matr.transmission)
@@ -109,7 +96,7 @@ impl Integrator for Whitted {
                 if twgh.component_max() > 0. {
                     children[i].push((
                         twgh,
-                        hit.wpos + wider::copysign(hit.wnorm, dir) * RECAST_EPSILON,
+                        hit.wpos + wider::copysign(wnorm, dir) * RECAST_EPSILON,
                         dir,
                         f32::NAN,
                     ));
@@ -120,7 +107,7 @@ impl Integrator for Whitted {
             const SQRT_0D15: f32 = 0.38729835;
             const RECIP_0D15: f32 = 0.15f32.recip();
             if matr.transmission == 0. && matr.roughness < SQRT_0D15 && matr.specs() {
-                let reflectdir = hit.wdir.reflected(hit.norm);
+                let reflectdir = hit.wdir.reflected(norm);
                 child(
                     matr.specular * (1. - matr.roughness * matr.roughness * RECIP_0D15).max(0.),
                     reflectdir,
@@ -129,9 +116,8 @@ impl Integrator for Whitted {
 
             // Refract
             if matr.transmission > 0. {
-                let (fresnel, refractdir) =
-                    refraction(hit.wdir, hit.norm, matr.ior, hit.wnorm.dot(hit.wdir) <= 0.);
-                let reflectdir = hit.wdir.reflected(hit.norm);
+                let (fresnel, refractdir) = refraction(hit.wdir, norm, matr.ior, entering);
+                let reflectdir = hit.wdir.reflected(norm);
                 if !refractdir.x.is_nan() {
                     child(matr.specular * fresnel, reflectdir);
                     child(

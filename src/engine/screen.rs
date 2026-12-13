@@ -76,7 +76,7 @@ impl<'a, I: Integrator> Screen<'a, I> {
 
         let y0 = hslice.start;
         let sppx4 = res.2.into();
-        let (raysone, samplers): (_, Vec<_>) = wider::trirangex4(res.0, hslice, res.2)
+        let (raysone, samplers): (_, Vec<_>) = trirangex4(res.0, hslice, res.2)
             .into_par_iter()
             .map(|[x, y, n]| {
                 let mut spls = {
@@ -316,3 +316,33 @@ impl<'a, I: Integrator> Screen<'a, I> {
 }
 
 wider::make_accum4!(ChildAccum; wgh: Vec3, pos: Vec3, dir: Vec3, prev_densityinv: f32, spl: u64);
+
+fn trirangex4(x: u32, y: Range<u32>, n: u32) -> Vec<[u32x4; 3]> {
+    debug_assert_eq!((x as u64 * y.len() as u64) % 4, 0);
+    let mut out = Vec::with_capacity(((x as u64 * y.len() as u64) / 4 * n as u64) as _);
+
+    let mut xs = [0; 4];
+    let mut ys = [0; 4];
+    let mut ns = [0; 4];
+    let mut lane = 0;
+
+    for yi in y {
+        for xi in 0..x {
+            for ni in 0..n {
+                xs[lane] = xi;
+                ys[lane] = yi;
+                ns[lane] = ni;
+                lane += 1;
+                if lane == 4 {
+                    out.push([u32x4::new(xs), u32x4::new(ys), u32x4::new(ns)]);
+                    xs = [0u32; 4];
+                    ys = [0u32; 4];
+                    ns = [0u32; 4];
+                    lane = 0;
+                }
+            }
+        }
+    }
+
+    out
+}

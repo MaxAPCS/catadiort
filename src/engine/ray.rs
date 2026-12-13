@@ -8,24 +8,24 @@ pub(super) struct Rayx4 {
     pub pos: Vec3x4,
     /// Worldspace Ray Direction
     pub dir: Vec3x4,
-    /// Hit Record (usually flattened)
+    /// Hit Record, flattened post-cutout
     pub hits: smallvec::SmallVec<[Hitx4; 1]>,
     /// Maximum Depth, post-cutout
     max_t: f32x4,
 
-    /// Previous BSDF PDF Reciprocal, or NaN for delta
-    pub prev_densityinv: f32x4,
+    /// Ray Source Density Reciprocal, or NaN for delta
+    pub densityinv: f32x4,
 }
 
 impl Rayx4 {
     #[inline]
-    pub const fn new(pos: Vec3x4, dir: Vec3x4, prev_densityinv: f32x4) -> Self {
+    pub const fn new(pos: Vec3x4, dir: Vec3x4, densityinv: f32x4) -> Self {
         Self {
             pos,
             dir,
             hits: smallvec::SmallVec::new_const(),
             max_t: f32x4::new([f32::INFINITY; _]),
-            prev_densityinv,
+            densityinv,
         }
     }
 
@@ -36,22 +36,20 @@ impl Rayx4 {
             dir: wider::transform_vecx4(trans, self.dir),
             hits: smallvec::SmallVec::new_const(),
             max_t: self.max_t,
-            prev_densityinv: self.prev_densityinv,
+            densityinv: self.densityinv,
         }
     }
 
     #[inline]
-    /// Get front hit mask (fast-path)
-    ///
-    /// If hits are pre-cutout, this doesn't help
+    /// Get post-cutout front hit mask
     pub fn mask(&self, t: f32x4) -> f32x4 {
         !t.is_nan() & t.cmp_lt(self.max_t)
     }
 
     #[inline]
-    /// Apply hit to front (fast-path)
+    /// Apply post-cutout hit to front
     ///
-    /// If hits are pre-cutout, use the slow path: `.hits.push()`
+    /// pre-cutout hits use the slow path: `.hits.push()`
     pub fn hit(&mut self, hit: Hitx4) {
         self.max_t = self.max_t.min(hit.t);
         match self.hits.last_mut() {
@@ -61,6 +59,7 @@ impl Rayx4 {
     }
 
     #[inline]
+    /// Get post-cutout front
     pub fn get(mut self) -> Option<Hitx4> {
         debug_assert!(self.hits.len() <= 1);
         self.hits.pop()
@@ -78,15 +77,15 @@ pub(super) struct LightRay {
     pub pos: Vec3,
     /// Worldspace Ray Direction
     pub dir: Vec3,
-    /// Maximum Hit Time (exclusive)
-    pub max_t: f32,
-    /// slow-path pre-cutout hits
+    /// Hit Record, empty post-cutout
     pub hits: Vec<Hit>,
+    /// Maximum Depth
+    max_t: f32,
 
-    /// N_j * L_jk * S_jk
-    radiance: Vec3,
     /// 1 / p_jk
     pub densityinv: f32,
+    /// N_j * L_jk * S_jk
+    radiance: Vec3,
 
     pub delta: bool,
 }
@@ -145,17 +144,21 @@ impl LightRay {
     }
 
     #[inline]
-    /// Get ray obstruction (fast-path)
-    ///
-    /// If hits are pre-cutout, this doesn't help
+    /// Get post-cutout obstruction
     pub fn occluded(&self) -> bool {
         self.radiance.x <= 0. && self.radiance.y <= 0. && self.radiance.z <= 0.
     }
 
     #[inline]
-    /// Apply hit to radiance (fast-path)
+    /// Get hit mask (no nan check)
+    pub fn mask(&self, t: f32) -> bool {
+        t < self.max_t
+    }
+
+    #[inline]
+    /// Apply post-cutout hit to radiance
     ///
-    /// If hits are pre-cutout, use the slow path: `.hits.push()`
+    /// pre-cutout hits use the slow path: `.hits.push()`
     pub fn hit(&mut self, properties: &Properties) {
         #[cfg(feature = "shadow_tint")]
         {
@@ -169,10 +172,16 @@ impl LightRay {
     }
 
     #[inline]
-    /// Get radiance
+    /// Get post-cutout radiance
     pub fn get(self) -> Vec3 {
         debug_assert!(self.hits.is_empty());
         self.radiance
+    }
+
+    #[inline]
+    pub fn offset(&mut self, wnorm: Vec3) {
+        self.pos += wider::copysign(wnorm, self.dir) * super::integrators::RECAST_EPSILON;
+        self.max_t -= 0.01; // 285
     }
 }
 

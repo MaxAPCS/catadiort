@@ -15,7 +15,7 @@ pub fn build(o: &crate::options::Options) -> crate::engine::World {
         .lock()
         .unwrap()
         .reset()
-        .build(o.bvh_midpoint, o.env_uniform)
+        .build(o.bvh_midpoint, o.env_uniform, o.light_importance)
 }
 
 #[inline]

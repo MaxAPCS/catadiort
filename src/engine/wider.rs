@@ -1,5 +1,3 @@
-use core::ops::Range;
-
 use ultraviolet::{DVec3x4, DVec4x4, Mat4, Vec3, Vec3x4, Vec4x4};
 use wide::{f32x4, f64x4, u32x4};
 
@@ -82,14 +80,6 @@ pub fn transform_vecx4d(mat: &Mat4, v: &Vec3x4) -> DVec3x4 {
 #[inline]
 pub fn copysign(vec: Vec3, sign: Vec3) -> Vec3 {
     if vec.dot(sign) >= 0. { vec } else { -vec }
-}
-
-#[inline]
-pub fn mag_sq_d(a: Vec3, b: Vec3) -> f64 {
-    let x = a.x as f64 - b.x as f64;
-    let y = a.y as f64 - b.y as f64;
-    let z = a.z as f64 - b.z as f64;
-    x * x + y * y + z * z
 }
 
 #[inline]
@@ -218,33 +208,3 @@ macro_rules! make_accum4 {
     }
 }
 pub(crate) use make_accum4;
-
-pub fn trirangex4(x: u32, y: Range<u32>, n: u32) -> Vec<[u32x4; 3]> {
-    debug_assert_eq!((x as u64 * y.len() as u64) % 4, 0);
-    let mut out = Vec::with_capacity(((x as u64 * y.len() as u64) / 4 * n as u64) as _);
-
-    let mut xs = [0; 4];
-    let mut ys = [0; 4];
-    let mut ns = [0; 4];
-    let mut lane = 0;
-
-    for yi in y {
-        for xi in 0..x {
-            for ni in 0..n {
-                xs[lane] = xi;
-                ys[lane] = yi;
-                ns[lane] = ni;
-                lane += 1;
-                if lane == 4 {
-                    out.push([u32x4::new(xs), u32x4::new(ys), u32x4::new(ns)]);
-                    xs = [0u32; 4];
-                    ys = [0u32; 4];
-                    ns = [0u32; 4];
-                    lane = 0;
-                }
-            }
-        }
-    }
-
-    out
-}

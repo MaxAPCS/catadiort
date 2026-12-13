@@ -1,7 +1,4 @@
-use ultraviolet::{Vec2, Vec3};
-
-use super::Light;
-use crate::engine::ray::LightRay;
+use super::*;
 
 pub struct PointLight {
     pos: Vec3,
@@ -9,11 +6,16 @@ pub struct PointLight {
 }
 
 impl Light for PointLight {
-    fn rayto(&self, pos: Vec3, _: u16, _: Vec2) -> LightRay {
+    fn rayto(&self, pos: Vec3, _: u16, _: Vec2) -> ray::LightRay {
         let dir = self.pos - pos;
         let dst_sq = dir.mag_sq();
         let dst = dst_sq.sqrt();
-        LightRay::new_delta(pos, dir / dst, dst, self.intensity / dst_sq)
+        ray::LightRay::new_delta(pos, dir / dst, dst, self.intensity / dst_sq)
+    }
+
+    #[inline]
+    fn power(&self, _scene_radius: f32) -> f32 {
+        4.0 * core::f32::consts::PI * srgb_lum(self.intensity)
     }
 }
 

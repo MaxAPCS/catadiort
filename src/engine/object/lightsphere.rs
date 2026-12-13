@@ -5,10 +5,10 @@ use crate::engine::{ray, wider};
 use crate::utils::warp;
 
 impl Light for Sphere {
-    fn rayto(&self, wpos: Vec3, depth: u16, uv: Vec2) -> ray::LightRay {
+    fn rayto(&self, rwpos: Vec3, depth: u16, uv: Vec2) -> ray::LightRay {
         let wcen = self.centroid();
-        let wdir = wcen - wpos;
-        let wdstsq = wider::mag_sq_d(wcen, wpos);
+        let wdir = wcen - rwpos;
+        let wdstsq = mag_sq_d(wcen, rwpos);
         let wradsq = self.wrad as f64 * self.wrad as f64;
         let ratio = wradsq / wdstsq;
         let wdst = wdstsq.sqrt();
@@ -16,7 +16,7 @@ impl Light for Sphere {
 
         if uv.x.is_nan() {
             return ray::LightRay::new_delta(
-                wpos,
+                rwpos,
                 wdir,
                 wdst as f32 - self.wrad,
                 ratio as f32 * core::f32::consts::PI * self.properties.material.emission,
@@ -29,7 +29,7 @@ impl Light for Sphere {
                 warp::recenter(warp::sample_uniform_cone(uv, one_minus_cos_theta_max), wdir);
 
             let mut ray =
-                ray::Rayx4::new(Vec3x4::splat(wpos), Vec3x4::splat(wsdir), wider::f32x4_NAN);
+                ray::Rayx4::new(Vec3x4::splat(rwpos), Vec3x4::splat(wsdir), wider::f32x4_NAN);
             self.intersect(&mut ray, u16::MAX);
             if ray.hits.is_empty() {
                 return ray::LightRay::empty();
@@ -47,11 +47,11 @@ impl Light for Sphere {
             };
 
             let densityinv = warp::uniform_cone_densityinv(one_minus_cos_theta_max);
-            ray::LightRay::new(wpos, wsdir, t, emission, densityinv)
+            ray::LightRay::new(rwpos, wsdir, t, emission, densityinv)
         } else {
             let wsend = wcen + warp::recenter(self.wrad * warp::sample_disk(uv).xyz(), -wdir);
 
-            let wsdir = wsend - wpos;
+            let wsdir = wsend - rwpos;
             let wsdstsq = wsdir.mag_sq();
             let wsdst = wsdstsq.sqrt();
             let wsdir = wsdir / wsdst;
@@ -59,7 +59,7 @@ impl Light for Sphere {
             let scale =
                 core::f32::consts::PI * (wdst as f32 / wsdst) * (wdstsq + wradsq) as f32 / wsdstsq;
             ray::LightRay::new_delta(
-                wpos,
+                rwpos,
                 wsdir,
                 wsdst,
                 self.properties.material.emission * scale,
@@ -81,7 +81,7 @@ impl Light for Sphere {
         if !self.properties.material.emits() {
             return f32::NAN;
         }
-        let wdstsq = wider::mag_sq_d(rpos, self.centroid());
+        let wdstsq = mag_sq_d(rpos, self.centroid());
         let wradsq = self.wrad as f64 * self.wrad as f64;
         let sinthetasq = wradsq / wdstsq;
         if wradsq < wdstsq {
@@ -91,9 +91,26 @@ impl Light for Sphere {
             f32::INFINITY
         }
     }
+
+    fn power(&self, _scene_radius: f32) -> f32 {
+        if !self.properties.material.emits() {
+            return 0.;
+        }
+        let area = 4.0 * core::f32::consts::PI * self.wrad * self.wrad;
+        core::f32::consts::PI * area * super::srgb_lum(self.properties.material.emission)
+    }
 }
+
 impl Sphere {
     pub fn islight(&self) -> bool {
         self.properties.material.emits()
     }
+}
+
+#[inline]
+fn mag_sq_d(a: Vec3, b: Vec3) -> f64 {
+    let x = a.x as f64 - b.x as f64;
+    let y = a.y as f64 - b.y as f64;
+    let z = a.z as f64 - b.z as f64;
+    x * x + y * y + z * z
 }

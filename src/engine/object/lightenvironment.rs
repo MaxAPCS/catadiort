@@ -1,11 +1,10 @@
 use core::mem::MaybeUninit;
-
 use image::{ImageBuffer, Luma, Rgb32FImage, imageops};
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
-use ultraviolet::{Rotor3, Vec2, Vec3};
+use ultraviolet::Rotor3;
 
-use super::{Light, Sphere};
-use crate::{engine::ray, utils::warp};
+use super::*;
+use crate::utils::{srgb_lum_d, warp};
 
 const UNIFORM_PROB: f64 = 64f64.recip();
 const ONE_MINUS_EPSILON: f64 = 1. - f64::EPSILON;
@@ -16,6 +15,8 @@ pub enum EnvironmentLight {
         tex: Rgb32FImage,
         scale: f32,
         rot: f32,
+        /// Cached ∫ L(θ,φ) sinθ dθ dφ / (Δθ Δφ), i.e. Σ lum · sinθ over pixels.
+        tlum: f64,
     },
     Importance {
         tex: Rgb32FImage,
@@ -43,7 +44,9 @@ impl Light for EnvironmentLight {
                 *color,
                 warp::uniform_sphere_densityinv(),
             ),
-            Self::Uniform { tex, scale, rot } => {
+            Self::Uniform {
+                tex, scale, rot, ..
+            } => {
                 let uv = Vec2::new(
                     (uv.x as f32).rem_euclid(1.),
                     (uv.y as f32).min(1. - f32::EPSILON),
@@ -126,7 +129,7 @@ impl Light for EnvironmentLight {
                     / (UNIFORM_PROB + (1. - UNIFORM_PROB) * pix_density);
                 ray::LightRay::new(
                     wpos,
-                    inv_uv((x, y)).rotated_by(Rotor3::from_rotation_xz(-rot)),
+                    inv_uv_d((x, y)).rotated_by(Rotor3::from_rotation_xz(-rot)),
                     f32::INFINITY,
                     Vec3::from(pix.0) * *scale,
                     inv_density as f32,
@@ -142,6 +145,24 @@ impl Light for EnvironmentLight {
     #[inline]
     fn densityinv(&self, _rpos: Vec3, dir: Vec3, _pos: Vec3, _norm: Vec3) -> f32 {
         self.densityinv(dir)
+    }
+
+    fn power(&self, scene_radius: f32) -> f32 {
+        core::f32::consts::PI
+            * scene_radius
+            * scene_radius
+            * match self {
+                Self::Color(color) => 4.0 * core::f32::consts::PI * srgb_lum(*color),
+                Self::Uniform { tex, tlum, .. } => {
+                    let pxls = (tex.width() * tex.height()) as f64;
+                    (2.0 * core::f32::consts::PI * core::f32::consts::PI) * (*tlum / pxls) as f32
+                }
+                Self::Importance { tex, row_cdf, .. } => {
+                    let pxls = (tex.width() * tex.height()) as f64;
+                    let tlum = *row_cdf.last().unwrap();
+                    (2.0 * core::f32::consts::PI * core::f32::consts::PI) * (tlum / pxls) as f32
+                }
+            }
     }
 }
 
@@ -189,7 +210,7 @@ impl EnvironmentLight {
             tex.width(),
             tex.height(),
             tex.par_pixels()
-                .map(|p| srgb_lum(Vec3::from(p.0) * scale))
+                .map(|p| srgb_lum_d(Vec3::from(p.0) * scale))
                 .collect(),
         )
         .unwrap();
@@ -232,9 +253,22 @@ impl EnvironmentLight {
         }
     }
 
-    #[inline]
     pub fn new_uniform(tex: Rgb32FImage, scale: f32, rot: f32) -> Self {
-        Self::Uniform { tex, scale, rot }
+        let mut tlum = 0.;
+        let h_inv = (tex.height() as f64).recip();
+        for (y, row) in tex.enumerate_rows() {
+            let theta = core::f64::consts::PI * (y as f64 + 0.5) * h_inv;
+            let sintheta = theta.sin();
+            for (_, _, pix) in row {
+                tlum += srgb_lum_d(pix.0.into()) * scale as f64 * sintheta;
+            }
+        }
+        Self::Uniform {
+            tex,
+            scale,
+            rot,
+            tlum,
+        }
     }
 
     #[inline]
@@ -243,15 +277,7 @@ impl EnvironmentLight {
     }
 }
 
-// == f64 Helpers ==
-
-#[inline]
-fn srgb_lum(pix: Vec3) -> f64 {
-    0.2126 * pix[0] as f64 + 0.7152 * pix[1] as f64 + 0.0722 * pix[2] as f64
-}
-
-#[inline]
-fn inv_uv((u, v): (f64, f64)) -> Vec3 {
+fn inv_uv_d((u, v): (f64, f64)) -> Vec3 {
     let (st, ct) = (v * core::f64::consts::PI).sin_cos();
     let (sp, cp) = (u * core::f64::consts::PI * 2.).sin_cos();
     Vec3::new((st * sp) as f32, ct as f32, (st * cp) as f32)

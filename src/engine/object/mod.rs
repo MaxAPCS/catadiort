@@ -1,6 +1,6 @@
-use ultraviolet::{Vec2, Vec3};
-
-use super::{HitContext, ray};
+pub(super) use super::{HitContext, ray};
+pub(super) use crate::utils::srgb_lum;
+pub(super) use ultraviolet::{Vec2, Vec3};
 
 mod lightdirectional;
 mod lightenvironment;
@@ -13,16 +13,13 @@ mod primitivesphere;
 
 pub(crate) use lightdirectional::*;
 pub(crate) use lightenvironment::*;
-pub(crate) use lightmesh::*;
 pub(crate) use lightpoint::*;
 pub(crate) use lightspot::*;
 pub(crate) use primitivemesh::*;
 pub(crate) use primitivesphere::*;
 
 pub(super) trait Primitive {
-    #[allow(dead_code)] // for BVH
     fn id(&mut self, id: u32);
-    #[allow(dead_code)] // for BVH
     fn bounds(&self) -> (Vec3, Vec3);
     fn centroid(&self) -> Vec3;
 
@@ -44,4 +41,6 @@ pub(super) trait Light {
         let _ = (rpos, rdir, pos, norm);
         0.
     }
+
+    fn power(&self, scene_radius: f32) -> f32;
 }

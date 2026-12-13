@@ -77,24 +77,7 @@ impl WorldBuilder {
         )
     }
 
-    pub fn build(self, bvh_midpoint: bool, env_uniform: bool) -> World {
-        let mut meshlights: Vec<(u64, Option<object::MeshLight>)> = Vec::new();
-        for meshref in &self.meshinstances {
-            let (hash, triangles) = &self.meshtris[meshref.triref];
-            match meshlights.iter().position(|(h, _)| h == hash) {
-                Some(instance) if let Some(instance) = meshlights[instance].1.as_ref() => {
-                    meshlights.push((
-                        *hash,
-                        object::MeshLight::from_emissive(instance.otris.clone(), &meshref),
-                    ));
-                }
-                _ => meshlights.push((
-                    *hash,
-                    object::MeshLight::from_emissive(triangles.clone().into(), &meshref),
-                )),
-            };
-        }
-
+    pub fn build(self, bvh_midpoint: bool, env_uniform: bool, light_importance: bool) -> World {
         #[cfg(not(feature = "bvh"))]
         let tris: Vec<Arc<[_]>> = self
             .meshtris
@@ -102,32 +85,30 @@ impl WorldBuilder {
             .map(|(_, m)| Arc::from(m))
             .collect();
         #[cfg(feature = "bvh")]
-        let bvhs: Vec<_> = self
+        let tris: Vec<_> = self
             .meshtris
             .into_par_iter()
             .map(|(_, m)| Arc::new(BVH::create(m, bvh_midpoint)))
             .collect();
-
         let meshes = self
             .meshinstances
             .into_par_iter()
             .enumerate()
             .map(|(id, meshref)| {
-                let triref = meshref.triref;
-                object::Mesh::create(
-                    id as _,
-                    meshref,
-                    #[cfg(not(feature = "bvh"))]
-                    tris[triref].clone(),
-                    #[cfg(feature = "bvh")]
-                    bvhs[triref].clone(),
-                )
+                object::Mesh::create(id as _, tris[meshref.triref].clone(), meshref)
             })
             .collect();
+        #[cfg(feature = "bvh")]
+        let meshes = BVH::create(meshes, bvh_midpoint);
+
+        #[cfg(feature = "bvh")]
+        let spheres = BVH::create(self.spheres.into_boxed_slice(), bvh_midpoint);
+
         World::new(
-            self.directionallights,
-            self.pointlights,
-            self.spotlights,
+            light_importance,
+            self.directionallights.into_boxed_slice(),
+            self.pointlights.into_boxed_slice(),
+            self.spotlights.into_boxed_slice(),
             if self.environmenttex >= 0 {
                 texture::with_texture(self.environmenttex, |envtex| {
                     envtex.map(|envtex| {
@@ -155,15 +136,8 @@ impl WorldBuilder {
             self.environmenttex,
             self.environmentscale,
             self.environmentrotation,
-            meshlights.into_iter().map(|(_, l)| l).collect(),
-            #[cfg(not(feature = "bvh"))]
             meshes,
-            #[cfg(feature = "bvh")]
-            BVH::create(meshes, bvh_midpoint),
-            #[cfg(not(feature = "bvh"))]
-            self.spheres,
-            #[cfg(feature = "bvh")]
-            BVH::create(self.spheres.into_boxed_slice(), bvh_midpoint),
+            spheres,
         )
     }
 

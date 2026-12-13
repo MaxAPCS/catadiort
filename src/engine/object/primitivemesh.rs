@@ -12,20 +12,28 @@ use crate::engine::{HitContext, Properties, ray, wider};
 
 pub struct Mesh {
     id: u32,
-    pub oid: u32,
-    properties: Arc<Properties>,
+    pub(super) properties: Arc<Properties>,
 
     /// World to Object Transform
-    wotrans: Mat4,
+    pub(super) wotrans: Mat4,
     /// Object to World Transform
-    owtrans: Mat4,
+    pub(super) owtrans: Mat4,
     /// Dual of Object to World Transform
-    owtrans_dual: Mat4,
+    pub(super) owtrans_dual: Mat4,
+
+    /// Worldspace area-weighted Centroid
+    pub(super) wcen: Vec3,
+    /// Worldspace Extent
+    pub(super) wrad: f32,
+    /// Worldspace cumulative Area
+    pub(super) warea: Box<[f32]>,
+    /// Worldspace Normal (NaN if not flat)
+    pub(super) wnorm: Vec3,
 
     #[cfg(not(feature = "bvh"))]
-    tris: Arc<[Tri]>,
+    pub(super) tris: Arc<[Tri]>,
     #[cfg(feature = "bvh")]
-    tris: Arc<BVH<Tri>>,
+    pub(super) tris: Arc<BVH<Tri>>,
 }
 
 pub(crate) struct MeshReference {
@@ -108,11 +116,7 @@ impl Primitive for Mesh {
 
     #[inline]
     fn centroid(&self) -> Vec3 {
-        #[cfg(not(feature = "bvh"))]
-        let ocenter = Self::tricentroid(&self.tris);
-        #[cfg(feature = "bvh")]
-        let ocenter = self.tris.centroid();
-        self.owtrans.transform_point3(ocenter)
+        self.wcen
     }
 
     fn obstruct(&self, ray: &mut ray::LightRay, depth: u16) {
@@ -131,7 +135,7 @@ impl Primitive for Mesh {
             hit.prim = hit.tri;
             hit.tri = u32::MAX;
             if !self.properties.cuts()
-                || self.properties.cutout(&self.context(oray.dir, &hit), depth)
+                || self.properties.cutout(&self.context(ray.dir, &hit), depth)
             {
                 ray.hit(&self.properties);
             }
@@ -150,9 +154,9 @@ impl Primitive for Mesh {
         {
             self.tris.intersect(&mut oray, depth);
         }
+        let wdir: [_; 4] = ray.dir.into();
         for hit in oray.hits {
             let mut hits: [_; 4] = hit.into();
-            let dirs: [_; 4] = oray.dir.into();
             let mut present = false;
             for i in 0..4 {
                 let tri = hits[i].tri;
@@ -161,7 +165,7 @@ impl Primitive for Mesh {
                         hits[i].prim = hits[i].tri;
                         hits[i].tri = u32::MAX;
                         self.properties
-                            .cutout(&self.context(dirs[i], &hits[i]), depth)
+                            .cutout(&self.context(wdir[i], &hits[i]), depth)
                     })
                 {
                     present = true;
@@ -186,11 +190,16 @@ impl Primitive for Mesh {
         HitContext {
             wpos: self.owtrans.transform_point3(hitcontext.opos),
             wdir: dir,
-            wnorm: self.owtrans_dual.transform_vec3(hitcontext.wnorm),
+            wnorm: self
+                .owtrans_dual
+                .transform_vec3(hitcontext.wnorm)
+                .normalized(),
             opos: hitcontext.opos,
-            t: hitcontext.t,
             uv: hitcontext.uv,
-            norm: self.owtrans_dual.transform_vec3(hitcontext.norm),
+            norm: self
+                .owtrans_dual
+                .transform_vec3(hitcontext.norm)
+                .normalized(),
             wtang: (
                 self.owtrans_dual.transform_vec3(hitcontext.wtang.0),
                 self.owtrans_dual.transform_vec3(hitcontext.wtang.1),
@@ -250,19 +259,70 @@ impl Mesh {
     #[inline]
     pub fn create(
         id: u32,
-        meshref: MeshReference,
         #[cfg(not(feature = "bvh"))] tris: Arc<[Tri]>,
         #[cfg(feature = "bvh")] tris: Arc<BVH<Tri>>,
+        meshref: MeshReference,
     ) -> Self {
+        let owtrans = meshref.owtrans;
         let wotrans = meshref.owtrans.inversed();
+        let owtrans_dual = wotrans.transposed();
+
+        // Worldspace first normal
+        let wnorm0 = owtrans_dual.transform_vec3(tris[0].onorm).normalized();
+        let mut flat = true;
+
+        // Worldspace vertices
+        let mut wverts = Vec::with_capacity(tris.len() * 3);
+
+        // Worldspace area-accumulating triangles
+        let mut warea = Vec::with_capacity(tris.len());
+        let mut awarea = 0.;
+
+        // Worldspace area-accumulating centroid
+        let mut awcen = Vec3::zero();
+
+        for tri in tris.iter() {
+            let wv = tri.oposs().map(|v| owtrans.transform_point3(v));
+            let wperp = (wv[1] - wv[0]).cross(wv[2] - wv[0]);
+            let w2area = wperp.mag();
+
+            awarea += w2area / 2.;
+            warea.push(awarea);
+            awcen += (wv[0] + wv[1] + wv[2]) * (w2area / 6.);
+            wverts.extend_from_slice(&wv);
+
+            if w2area > 0. && (wperp / w2area).dot(wnorm0) <= 0.9998 {
+                flat = false;
+            }
+        }
+
+        // Worldspace centroid & extent
+        let wcen = awcen / awarea;
+        let wrad = wverts
+            .into_par_iter()
+            .fold(
+                || f32::NEG_INFINITY,
+                |arad2, wv| arad2.max((wv - wcen).mag_sq()),
+            )
+            .reduce(|| f32::NEG_INFINITY, f32::max)
+            .sqrt();
+
         Self {
             id,
-            oid: id,
             properties: meshref.properties,
 
             wotrans,
-            owtrans: meshref.owtrans,
-            owtrans_dual: wotrans.transposed(),
+            owtrans,
+            owtrans_dual,
+
+            wcen,
+            wrad,
+            warea: warea.into_boxed_slice(),
+            wnorm: if flat {
+                wnorm0
+            } else {
+                Vec3::broadcast(f32::NAN)
+            },
 
             tris,
         }
@@ -340,7 +400,7 @@ impl Primitive for Tri {
         }
 
         let t = inv_det * self.e2.dot(s_cross_e1);
-        if !(t > 0. && t < ray.max_t) {
+        if !(t > 0. && ray.mask(t)) {
             return;
         }
 
@@ -404,7 +464,6 @@ impl Primitive for Tri {
             wdir: dir,
             wnorm: self.onorm,
             opos: self.opos(bc),
-            t: hit.t,
             uv: self
                 .uvs()
                 .map_or(bc, |uvs| trilerp(bc, uvs.map(Vec2::from)).into()),
@@ -464,7 +523,7 @@ impl Tri {
     }
 
     #[inline]
-    pub(super) fn oposs(&self) -> [Vec3; 3] {
+    fn oposs(&self) -> [Vec3; 3] {
         [self.o, self.o + self.e1, self.o + self.e2]
     }
 
@@ -514,41 +573,3 @@ where
 {
     values[0] + b * (values[1] - values[0]) + c * (values[2] - values[0])
 }
-
-/*
-   fn contextx4(&self, dir: Vec3x4, hit: &ray::Hitx4) -> [HitContext; 4] {
-       let bc = hit.uv;
-       let opos =
-           Vec3x4::splat(self.o) + bc.0 * Vec3x4::splat(self.e1) + bc.1 * Vec3x4::splat(self.e2);
-       let uv = self.uvs().map_or(bc, |uvs| {
-           trilerp(bc, uvs.map(|[u, v]| Vec2x4::new_splat(u, v))).into()
-       });
-       let norm = self
-           .norms()
-           .map(|normals| trilerp(bc, normals.map(Vec3x4::splat)).normalized())
-           .unwrap_or(Vec3x4::splat(self.onorm));
-       let color = self
-           .colors()
-           .map(|colors| trilerp(bc, colors.map(Vec3x4::splat)))
-           .unwrap_or(Vec3x4::broadcast(wider::f32x4_NAN));
-
-       let opos: [_; 4] = opos.into();
-       let dir: [_; 4] = dir.into();
-       let t = hit.t.as_array_ref();
-       let (u, v) = (uv.0.as_array_ref(), uv.1.as_array_ref());
-       let norm: [_; 4] = norm.into();
-       let color: [_; 4] = color.into();
-       core::array::from_fn(|i| HitContext {
-           wpos: Vec3::broadcast(f32::NAN),
-           wdir: dir[i],
-           wnorm: self.onorm,
-           opos: opos[i],
-           t: t[i],
-           uv: (u[i], v[i]),
-           norm: norm[i],
-           wtang: self.otang,
-           color: color[i],
-           material: Material::default(),
-       })
-   }
-*/

@@ -10,11 +10,9 @@ use crate::utils::{self, samplers, texture};
 pub(crate) const MEDIUM_IOR: f32 = 1.0;
 
 pub(crate) struct World {
-    numlights: f32,
-
-    directionallights: Vec<object::DirectionalLight>,
-    pointlights: Vec<object::PointLight>,
-    spotlights: Vec<object::SpotLight>,
+    directionallights: Box<[object::DirectionalLight]>,
+    pointlights: Box<[object::PointLight]>,
+    spotlights: Box<[object::SpotLight]>,
 
     environmentlight: Option<object::EnvironmentLight>,
     environmentcolor: Vec3,
@@ -22,89 +20,200 @@ pub(crate) struct World {
     environmentscale: f32,
     environmentrotation: f32,
 
-    meshlightidxs: Vec<usize>,
-    meshlights: Vec<Option<object::MeshLight>>,
+    meshlightidxs: Box<[usize]>,
     #[cfg(not(feature = "bvh"))]
     meshes: Vec<object::Mesh>,
     #[cfg(feature = "bvh")]
     meshes: BVH<object::Mesh>,
 
-    spherelightidxs: Vec<usize>,
+    spherelightidxs: Box<[usize]>,
     #[cfg(not(feature = "bvh"))]
     spheres: Vec<object::Sphere>,
     #[cfg(feature = "bvh")]
     spheres: BVH<object::Sphere>,
+
+    /// Light Pick CDF (point, spot, directional, mesh, sphere, environment).
+    pick_cdf: Box<[f32]>,
+    /// Light Pick PDF Reciprocal
+    pick_densityinv: Box<[f32]>,
+    /// Per-Sphere Pick PDF Reciprocal
+    spherepick_densityinv: Box<[f32]>,
+    /// Per-Mesh Pick PDF Reciprocal
+    meshpick_densityinv: Box<[f32]>,
+    /// Environment Pick PDF Reciprocal
+    environmentpick_densityinv: f32,
 }
 
 impl World {
     #[inline]
     pub fn new(
-        directionallights: Vec<object::DirectionalLight>,
-        pointlights: Vec<object::PointLight>,
-        spotlights: Vec<object::SpotLight>,
+        light_importance: bool,
+        directionallights: Box<[object::DirectionalLight]>,
+        pointlights: Box<[object::PointLight]>,
+        spotlights: Box<[object::SpotLight]>,
         environmentlight: Option<object::EnvironmentLight>,
         environmentcolor: Vec3,
         environmenttex: i32,
         environmentscale: f32,
         environmentrotation: f32,
-        mut meshlights: Vec<Option<object::MeshLight>>,
         #[cfg(not(feature = "bvh"))] meshes: Vec<object::Mesh>,
         #[cfg(feature = "bvh")] meshes: BVH<object::Mesh>,
         #[cfg(not(feature = "bvh"))] spheres: Vec<object::Sphere>,
         #[cfg(feature = "bvh")] spheres: BVH<object::Sphere>,
     ) -> Self {
-        #[cfg(feature = "bvh")]
-        let meshlights: Vec<_> = meshes
-            .primitives
-            .iter()
-            .map(|m| meshlights[m.oid as usize].take())
-            .collect();
-        let meshlightidxs: Vec<usize> = meshlights
+        let meshlightidxs: Vec<_> = meshes
             .iter()
             .enumerate()
-            .filter_map(|(i, l)| if l.is_some() { Some(i) } else { None })
+            .filter_map(|(i, l)| if l.islight() { Some(i) } else { None })
+            .collect();
+        let spherelightidxs: Vec<_> = spheres
+            .iter()
+            .enumerate()
+            .filter_map(|(i, l)| if l.islight() { Some(i) } else { None })
             .collect();
 
-        #[cfg(not(feature = "bvh"))]
-        let spherelightidxs: Vec<usize> = spheres
-            .iter()
-            .enumerate()
-            .filter_map(|(i, l)| if l.islight() { Some(i) } else { None })
-            .collect();
-        #[cfg(feature = "bvh")]
-        let spherelightidxs: Vec<usize> = spheres
-            .primitives
-            .iter()
-            .enumerate()
-            .filter_map(|(i, l)| if l.islight() { Some(i) } else { None })
-            .collect();
+        let numlights = pointlights.len()
+            + spotlights.len()
+            + directionallights.len()
+            + meshlightidxs.len()
+            + spherelightidxs.len()
+            + if environmentlight.is_some() { 1 } else { 0 };
+        let uniform = (numlights as f64).recip();
+
+        let (
+            pick_density,
+            pick_densityinv,
+            meshpick_densityinv,
+            spherepick_densityinv,
+            environmentpick_densityinv,
+        ) = if light_importance {
+            #[cfg(not(feature = "bvh"))]
+            let scene_radius = {
+                let (scene_min, scene_max) = {
+                    let mut mn = Vec3::broadcast(f32::INFINITY);
+                    let mut mx = Vec3::broadcast(f32::NEG_INFINITY);
+                    for s in &spheres {
+                        let (a, b) = s.bounds();
+                        mn = mn.min(a);
+                        mx = mx.max(b);
+                    }
+                    for m in &meshes {
+                        let (a, b) = m.bounds();
+                        mn = mn.min(a);
+                        mx = mx.max(b);
+                    }
+                    (mn, mx)
+                };
+            };
+            #[cfg(feature = "bvh")]
+            let scene_radius = {
+                let (min, max) = {
+                    let (smin, smax) = spheres.bounds();
+                    let (mmin, mmax) = meshes.bounds();
+                    (
+                        Vec3::min_by_component(smin, mmin),
+                        Vec3::max_by_component(smax, mmax),
+                    )
+                };
+                (max - min).mag() * 0.5
+            };
+
+            let mut powers = Vec::with_capacity(numlights);
+            for l in pointlights.iter() {
+                powers.push(l.power(scene_radius) as f64);
+            }
+            for l in spotlights.iter() {
+                powers.push(l.power(scene_radius) as f64);
+            }
+            for l in directionallights.iter() {
+                powers.push(l.power(scene_radius) as f64);
+            }
+            let meshpoweridx = powers.len();
+            for &li in meshlightidxs.iter() {
+                powers.push(meshes[li].power(scene_radius) as f64);
+            }
+            let spherepoweridx = powers.len();
+            for &li in spherelightidxs.iter() {
+                powers.push(spheres[li].power(scene_radius) as f64);
+            }
+            let environmentpoweridx = powers.len();
+            if let Some(l) = &environmentlight {
+                powers.push(l.power(scene_radius) as f64);
+            }
+            let tpowerinv = powers.iter().sum::<f64>().recip();
+
+            if tpowerinv > 0. {
+                for power in &mut powers {
+                    *power = 0.9 * *power * tpowerinv + 0.1 * uniform;
+                }
+            } else {
+                powers.fill(uniform);
+            }
+
+            let pick_densityinv = Vec::from_fn(powers.len(), |i| powers[i].recip() as _);
+            let mut meshpick_densityinv = vec![f32::NAN; meshes.len()];
+            for (i, &li) in meshlightidxs.iter().enumerate() {
+                meshpick_densityinv[li] = pick_densityinv[meshpoweridx + i];
+            }
+            let mut spherepick_densityinv = vec![f32::NAN; spheres.len()];
+            for (i, &li) in spherelightidxs.iter().enumerate() {
+                spherepick_densityinv[li] = pick_densityinv[spherepoweridx + i];
+            }
+            let environmentpick_densityinv = pick_densityinv
+                .get(environmentpoweridx)
+                .copied()
+                .unwrap_or(f32::NAN);
+
+            (
+                powers,
+                pick_densityinv,
+                meshpick_densityinv,
+                spherepick_densityinv,
+                environmentpick_densityinv,
+            )
+        } else {
+            let uniforminv = uniform.recip() as _;
+            (
+                vec![uniform; numlights],
+                vec![uniforminv; numlights],
+                vec![uniforminv; meshes.len()],
+                vec![uniforminv; spheres.len()],
+                uniforminv,
+            )
+        };
+
+        let mut pick_cdf = Vec::with_capacity(numlights);
+        let mut acc = 0.;
+        for &p in &pick_density {
+            acc += p;
+            pick_cdf.push(acc as f32);
+        }
 
         Self {
-            numlights: (directionallights.len()
-                + pointlights.len()
-                + spotlights.len()
-                + meshlightidxs.len()
-                + spherelightidxs.len()
-                + if environmentlight.is_some() { 1 } else { 0 }) as f32,
             directionallights,
             pointlights,
             spotlights,
-            meshlightidxs,
-            meshlights,
+            meshlightidxs: meshlightidxs.into_boxed_slice(),
             meshes,
-            spherelightidxs,
+            spherelightidxs: spherelightidxs.into_boxed_slice(),
             spheres,
             environmentlight,
             environmentcolor,
             environmenttex,
             environmentscale,
             environmentrotation,
+
+            pick_cdf: pick_cdf.into_boxed_slice(),
+            pick_densityinv: pick_densityinv.into_boxed_slice(),
+            spherepick_densityinv: spherepick_densityinv.into_boxed_slice(),
+            meshpick_densityinv: meshpick_densityinv.into_boxed_slice(),
+            environmentpick_densityinv,
         }
     }
 }
 
 impl World {
-    pub(super) fn sample_environment(&self, dir: Vec3) -> Vec3 {
+    pub(super) fn env_color(&self, dir: Vec3) -> Vec3 {
         if dir.x.is_nan() {
             return Vec3::zero();
         }
@@ -117,7 +226,7 @@ impl World {
         tex.xyz() * tex.w * self.environmentscale
     }
 
-    pub(super) fn sample_environmentx4(&self, dir: Vec3x4) -> Vec3x4 {
+    pub(super) fn env_colorx4(&self, dir: Vec3x4) -> Vec3x4 {
         if dir.x.is_nan().all() {
             return Vec3x4::zero();
         }
@@ -144,20 +253,14 @@ impl World {
 
     #[inline]
     fn spherelights(&self) -> impl IntoIterator<Item = &object::Sphere> {
-        #[cfg(not(feature = "bvh"))]
-        let spheres = &self.spheres;
-        #[cfg(feature = "bvh")]
-        let spheres = &self.spheres.primitives;
-        self.spherelightidxs.iter().map(move |&li| &spheres[li])
+        self.spherelightidxs
+            .iter()
+            .map(move |&li| &self.spheres[li])
     }
 
     #[inline]
-    fn meshlights(&self) -> impl IntoIterator<Item = &object::MeshLight> {
-        self.meshlightidxs.iter().map(move |&li| {
-            self.meshlights[li]
-                .as_ref()
-                .expect("World::meshlights called with invalid meshlightidxs")
-        })
+    fn meshlights(&self) -> impl IntoIterator<Item = &object::Mesh> {
+        self.meshlightidxs.iter().map(move |&li| &self.meshes[li])
     }
 
     pub(super) fn shadowrays(&self, point: Vec3) -> impl Iterator<Item = ray::LightRay> {
@@ -275,51 +378,56 @@ impl World {
         out
     }
 
-    pub(super) fn brightray(&self, point: &Vec3, depth: u16, idx: f32, uv: Vec2) -> ray::LightRay {
-        let idx = (idx * self.numlights).floor().min(self.numlights - 1.) as usize;
+    pub(super) fn brightray(&self, point: Vec3, depth: u16, idx: f32, uv: Vec2) -> ray::LightRay {
+        let n = self.pick_cdf.len();
+        if n == 0 {
+            return ray::LightRay::empty();
+        }
+        let idx = self.pick_cdf.partition_point(|&c| c <= idx).min(n - 1);
+
         let mut i = 0;
+        for l in self.directionallights.iter() {
+            if idx == i {
+                return l.rayto(point, depth, uv) / self.pick_densityinv[i];
+            }
+            i += 1;
+        }
         for l in self.pointlights.iter() {
             if idx == i {
-                return l.rayto(*point, depth, uv) / self.numlights;
+                return l.rayto(point, depth, uv) / self.pick_densityinv[i];
             }
             i += 1;
         }
         for l in self.spotlights.iter() {
             if idx == i {
-                return l.rayto(*point, depth, uv) / self.numlights;
-            }
-            i += 1;
-        }
-        for l in self.directionallights.iter() {
-            if idx == i {
-                return l.rayto(*point, depth, uv) / self.numlights;
+                return l.rayto(point, depth, uv) / self.pick_densityinv[i];
             }
             i += 1;
         }
         for l in self.meshlights() {
             if idx == i {
-                return l.rayto(*point, depth, uv) / self.numlights;
+                return l.rayto(point, depth, uv) / self.pick_densityinv[i];
             }
             i += 1;
         }
         for l in self.spherelights() {
             if idx == i {
-                return l.rayto(*point, depth, uv) / self.numlights;
+                return l.rayto(point, depth, uv) / self.pick_densityinv[i];
             }
             i += 1;
         }
         if let Some(l) = &self.environmentlight {
             if idx == i {
-                return l.rayto(*point, depth, uv) / self.numlights;
+                return l.rayto(point, depth, uv) / self.pick_densityinv[i];
             }
         }
         ray::LightRay::empty()
     }
 
     pub(super) fn env_densityinv(&self, rdir: Vec3) -> f32 {
-        self.environmentlight
-            .as_ref()
-            .map_or(f32::NAN, |l| l.densityinv(rdir) * self.numlights)
+        self.environmentlight.as_ref().map_or(f32::NAN, |l| {
+            l.densityinv(rdir) * self.environmentpick_densityinv
+        })
     }
 
     pub(super) fn light_densityinv(
@@ -331,17 +439,21 @@ impl World {
         pos: Vec3,
         norm: Vec3,
     ) -> f32 {
+        #[cfg(not(feature = "bvh"))]
         if tri == u32::MAX {
-            #[cfg(not(feature = "bvh"))]
-            return self.spheres[prim as usize].densityinv(rpos, rdir, pos, norm) * self.numlights;
-            #[cfg(feature = "bvh")]
-            return self.spheres.light_densityinv(prim, rpos, rdir, pos, norm) * self.numlights;
+            self.spheres[prim as usize].densityinv(rpos, rdir, pos, norm)
+                * self.spherepick_densityinv[prim as usize];
         } else {
-            self.meshlights[prim as usize]
-                .as_ref()
-                .map_or(f32::NAN, |l| {
-                    l.densityinv(rpos, rdir, pos, norm) * self.numlights
-                })
+            self.meshes[prim as usize].densityinv(rpos, rdir, pos, norm)
+                * self.meshpick_densityinv[prim as usize]
+        }
+        #[cfg(feature = "bvh")]
+        if tri == u32::MAX {
+            self.spheres.light_densityinv(prim, rpos, rdir, pos, norm)
+                * self.spherepick_densityinv[prim as usize]
+        } else {
+            self.meshes.light_densityinv(prim, rpos, rdir, pos, norm)
+                * self.meshpick_densityinv[prim as usize]
         }
     }
 }
