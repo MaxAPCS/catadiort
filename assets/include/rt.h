@@ -195,7 +195,7 @@ RtVoid rtSphere(RtFloat radius);
  * ObjDraw() calls this per group of a model. */
 RtVoid rtTriangleMesh(RtInt nverts, const RtPoint P[], const RtNormal N[], const RtFloat st[], const RtColor Cs[],
                       RtInt ntris, const RtInt indices[]);
-
+                      
 /* textures ------------------------------------------------------------- */
 
 /* Load an image: PNG, JPEG, BMP or TGA (8-bit; srgb = 1 decodes the color

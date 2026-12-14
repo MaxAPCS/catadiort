@@ -165,6 +165,18 @@ pub fn phong_lobe_pdf(cos_theta: f32, n: f32) -> f32 {
     cos_theta.powf(n) * (n + 1.) * core::f32::consts::FRAC_1_PI / 2.
 }
 
+#[inline]
+pub fn sample_hg(uv: Vec2, g: f32) -> Vec3 {
+    let cos_theta = if g.abs() < 1e-3 {
+        1.0 - 2.0 * uv.x
+    } else {
+        let sqr = (1.0 - g * g) / (1.0 + g - 2.0 * g * uv.x);
+        -(1.0 + g * g - sqr * sqr) / (2.0 * g)
+    };
+    let phi = 2. * core::f32::consts::PI * uv.y;
+    archimedes(cos_theta, phi)
+}
+
 pub mod test {
     //! warptest.rs: --warptest WARP N [PARAM] (the "Warps" handout, Section
     //! 4), given complete: N samples of a warp, one "x y z pdf" line each ("x

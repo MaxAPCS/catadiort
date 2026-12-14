@@ -36,6 +36,9 @@ void SpriteFrightSnail(void);
 
 /* 6_FinalProject */
 void GlassTorus(void);
+void ColonnatoMedium(void);
+void FurnaceMedium(void);
+void NightStreet(void);
 
 extern "C" const RtSceneEntry RT_SCENES_HW4[] = {
     /* 1_TestScenes/ */
@@ -59,5 +62,8 @@ extern "C" const RtSceneEntry RT_SCENES_HW4[] = {
     {"SpriteFrightSnail", SpriteFrightSnail, "animated"},
     /* 6_FinalProject */
     {"GlassTorus", GlassTorus, "test"},
+    {"FurnaceMedium", FurnaceMedium, "test"},
+    {"ColonnatoMedium", ColonnatoMedium, "hero"},
+    {"NightStreet", NightStreet, "hero"},
     {NULL, NULL, NULL}
 };

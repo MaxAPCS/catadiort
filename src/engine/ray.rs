@@ -172,6 +172,12 @@ impl LightRay {
     }
 
     #[inline]
+    // for primitivevolume
+    pub fn attenuate(&mut self, f: f32) {
+        self.radiance *= f;
+    }
+
+    #[inline]
     /// Get post-cutout radiance
     pub fn get(self) -> Vec3 {
         debug_assert!(self.hits.is_empty());

@@ -15,7 +15,8 @@ pub enum EnvironmentLight {
         tex: Rgb32FImage,
         scale: f32,
         rot: f32,
-        /// Cached ∫ L(θ,φ) sinθ dθ dφ / (Δθ Δφ), i.e. Σ lum · sinθ over pixels.
+
+        // Total Luminance
         tlum: f64,
     },
     Importance {

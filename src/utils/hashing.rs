@@ -246,3 +246,28 @@ impl Pcg32 {
         *state = acc_mult.wrapping_mul(*state).wrapping_add(acc_plus);
     }
 }
+
+pub struct CounterRng {
+    seed: u64,
+    counter: u64,
+}
+
+impl CounterRng {
+    #[inline]
+    pub fn new(seed: u64) -> Self {
+        Self { seed, counter: 0 }
+    }
+
+    #[inline]
+    pub fn next_u32(&mut self) -> u32 {
+        self.counter = self.counter.wrapping_add(1);
+        low32(mix64(
+            self.seed ^ self.counter.wrapping_mul(0x9e3779b97f4a7c15),
+        ))
+    }
+
+    #[inline]
+    pub fn next_f32(&mut self) -> f32 {
+        fixed_to_float(self.next_u32())
+    }
+}

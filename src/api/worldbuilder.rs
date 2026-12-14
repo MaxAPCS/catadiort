@@ -23,6 +23,7 @@ pub(super) struct WorldBuilder {
     pub spheres: Vec<object::Sphere>,
     pub meshtris: Vec<(u64, Box<[object::Tri]>)>,
     pub meshinstances: Vec<object::MeshReference>,
+    pub volumes: Vec<object::Volume>,
 
     pub environmentcolor: Vec3,
     pub environmenttex: i32,
@@ -41,12 +42,14 @@ impl WorldBuilder {
             material: RtMaterial::default(),
             properties: None,
 
-            spheres: Vec::new(),
-            meshtris: Vec::new(),
-            meshinstances: Vec::new(),
             pointlights: Vec::new(),
             directionallights: Vec::new(),
             spotlights: Vec::new(),
+
+            spheres: Vec::new(),
+            meshtris: Vec::new(),
+            meshinstances: Vec::new(),
+            volumes: Vec::new(),
 
             environmentcolor: Vec3::broadcast(0.),
             environmenttex: -1,
@@ -138,6 +141,7 @@ impl WorldBuilder {
             self.environmentrotation,
             meshes,
             spheres,
+            self.volumes.into_boxed_slice(),
         )
     }
 

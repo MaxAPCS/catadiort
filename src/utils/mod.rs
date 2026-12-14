@@ -4,6 +4,7 @@ pub mod hashing;
 pub mod image;
 pub mod roughdielectric;
 pub mod samplers;
+pub mod simdsimplex;
 pub mod texture;
 pub mod timer;
 pub mod warp;

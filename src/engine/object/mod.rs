@@ -10,6 +10,7 @@ mod lightsphere;
 mod lightspot;
 mod primitivemesh;
 mod primitivesphere;
+mod primitivevolume;
 
 pub(crate) use lightdirectional::*;
 pub(crate) use lightenvironment::*;
@@ -17,6 +18,7 @@ pub(crate) use lightpoint::*;
 pub(crate) use lightspot::*;
 pub(crate) use primitivemesh::*;
 pub(crate) use primitivesphere::*;
+pub(crate) use primitivevolume::*;
 
 pub(super) trait Primitive {
     fn id(&mut self, id: u32);

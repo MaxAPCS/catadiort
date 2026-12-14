@@ -98,7 +98,7 @@ pub fn cast_s(a: DVec3x4) -> Vec3x4 {
 }
 
 #[inline]
-fn cast_f64(a: f32x4) -> f64x4 {
+pub fn cast_f64(a: f32x4) -> f64x4 {
     f64x4::from(a.as_array_ref().map(|x| x as _))
 }
 

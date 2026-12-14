@@ -32,6 +32,8 @@ pub(crate) struct World {
     #[cfg(feature = "bvh")]
     spheres: BVH<object::Sphere>,
 
+    volumes: Box<[object::Volume]>,
+
     /// Light Pick CDF (point, spot, directional, mesh, sphere, environment).
     pick_cdf: Box<[f32]>,
     /// Light Pick PDF Reciprocal
@@ -60,6 +62,7 @@ impl World {
         #[cfg(feature = "bvh")] meshes: BVH<object::Mesh>,
         #[cfg(not(feature = "bvh"))] spheres: Vec<object::Sphere>,
         #[cfg(feature = "bvh")] spheres: BVH<object::Sphere>,
+        mut volumes: Box<[object::Volume]>,
     ) -> Self {
         let meshlightidxs: Vec<_> = meshes
             .iter()
@@ -88,35 +91,31 @@ impl World {
             environmentpick_densityinv,
         ) = if light_importance {
             #[cfg(not(feature = "bvh"))]
-            let scene_radius = {
-                let (scene_min, scene_max) = {
-                    let mut mn = Vec3::broadcast(f32::INFINITY);
-                    let mut mx = Vec3::broadcast(f32::NEG_INFINITY);
-                    for s in &spheres {
-                        let (a, b) = s.bounds();
-                        mn = mn.min(a);
-                        mx = mx.max(b);
-                    }
-                    for m in &meshes {
-                        let (a, b) = m.bounds();
-                        mn = mn.min(a);
-                        mx = mx.max(b);
-                    }
-                    (mn, mx)
-                };
+            let (min, max) = {
+                let mut min = Vec3::broadcast(f32::INFINITY);
+                let mut max = Vec3::broadcast(f32::NEG_INFINITY);
+                for s in &spheres {
+                    let (smin, smax) = s.bounds();
+                    min = min.min_by_component(smin);
+                    max = max.max_by_component(smax);
+                }
+                for m in &meshes {
+                    let (mmin, mmax) = m.bounds();
+                    min = min.min_by_component(mmin);
+                    max = max.max_by_component(mmax);
+                }
+                (min, max)
             };
             #[cfg(feature = "bvh")]
-            let scene_radius = {
-                let (min, max) = {
-                    let (smin, smax) = spheres.bounds();
-                    let (mmin, mmax) = meshes.bounds();
-                    (
-                        Vec3::min_by_component(smin, mmin),
-                        Vec3::max_by_component(smax, mmax),
-                    )
-                };
-                (max - min).mag() * 0.5
+            let (min, max) = {
+                let (smin, smax) = spheres.bounds();
+                let (mmin, mmax) = meshes.bounds();
+                (
+                    Vec3::min_by_component(smin, mmin),
+                    Vec3::max_by_component(smax, mmax),
+                )
             };
+            let scene_radius = (max - min).mag() * 0.5;
 
             let mut powers = Vec::with_capacity(numlights);
             for l in pointlights.iter() {
@@ -189,6 +188,10 @@ impl World {
             pick_cdf.push(acc as f32);
         }
 
+        for (i, volume) in volumes.iter_mut().enumerate() {
+            volume.id((meshes.len() + i) as _);
+        }
+
         Self {
             directionallights,
             pointlights,
@@ -197,6 +200,7 @@ impl World {
             meshes,
             spherelightidxs: spherelightidxs.into_boxed_slice(),
             spheres,
+            volumes,
             environmentlight,
             environmentcolor,
             environmenttex,
@@ -460,18 +464,24 @@ impl World {
 
 impl World {
     #[cfg(not(feature = "bvh"))]
-    pub(super) fn intersect(&self, ray: &mut ray::Rayx4, depth: u16) {
+    pub(super) fn intersect(&self, rays: &mut ray::Rayx4, depth: u16) {
         for s in &self.spheres {
-            s.intersect(ray, depth);
+            s.intersect(rays, depth);
         }
         for m in &self.meshes {
-            m.intersect(ray, depth);
+            m.intersect(rays, depth);
+        }
+        for v in &self.volumes {
+            v.intersect(rays, depth);
         }
     }
     #[cfg(feature = "bvh")]
-    pub(super) fn intersect(&self, ray: &mut ray::Rayx4, depth: u16) {
-        self.spheres.intersect(ray, depth);
-        self.meshes.intersect(ray, depth);
+    pub(super) fn intersect(&self, rays: &mut ray::Rayx4, depth: u16) {
+        self.spheres.intersect(rays, depth);
+        self.meshes.intersect(rays, depth);
+        for v in &self.volumes {
+            v.intersect(rays, depth);
+        }
     }
 
     #[cfg(not(feature = "bvh"))]
@@ -488,6 +498,9 @@ impl World {
                 return;
             }
         }
+        for v in &self.volumes {
+            v.obstruct(ray, depth);
+        }
     }
     #[cfg(feature = "bvh")]
     pub(super) fn obstruct(&self, ray: &mut ray::LightRay, depth: u16) {
@@ -496,6 +509,12 @@ impl World {
             return;
         }
         self.meshes.obstruct(ray, depth);
+        if ray.occluded() {
+            return;
+        }
+        for v in &self.volumes {
+            v.obstruct(ray, depth);
+        }
     }
 
     #[cfg(not(feature = "bvh"))]
@@ -514,8 +533,10 @@ impl World {
     pub(super) fn context<'a>(&'a self, dir: Vec3, hit: &ray::Hit) -> HitContext<'a> {
         if hit.tri == u32::MAX {
             self.spheres.context(dir, hit)
-        } else {
+        } else if (hit.prim as usize) < self.meshes.len() {
             self.meshes.context(dir, hit)
+        } else {
+            self.volumes[hit.prim as usize - self.meshes.len()].context(dir, hit)
         }
     }
 }

@@ -257,3 +257,25 @@ pub unsafe extern "C" fn rtTriangleMesh(
         });
     }
 }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rtVolume(
+    bounds: &[RtPoint; 2],
+    absorption: RtFloat,
+    scattering: RtFloat,
+    detail: RtInt,
+    edgefade: RtFloat,
+    asymmetry: RtFloat,
+) {
+    let mut os = SCENEBUILDER.lock().unwrap();
+    let index = os.volumes.len() as _;
+    os.volumes.push(object::Volume::create(
+        index,
+        (*bounds).into(),
+        absorption,
+        scattering,
+        detail as _,
+        edgefade,
+        asymmetry,
+    ));
+}

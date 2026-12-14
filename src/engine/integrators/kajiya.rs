@@ -2,6 +2,7 @@ use ultraviolet::{Vec2x4, Vec3, Vec3x4};
 use wide::{CmpEq, f32x4};
 
 use super::{Integrator, RECAST_EPSILON};
+use crate::engine::object::hg_phaseinv;
 use crate::engine::{ScreenBasis, World, ray, wider};
 use crate::utils::{bsdf, samplers, warp};
 
@@ -118,14 +119,71 @@ impl Integrator for Kajiya {
 
             // Shade
             let hitc = world.context(rwdir[i], &hit);
+
+            if hitc.properties.material.metallic.is_nan() {
+                let lightidx = spls[i].next1();
+                let lightuv = spls[i].next2();
+                let _hgidx = spls[i].next1();
+                let hguv = spls[i].next2();
+                let roulette = spls[i].next1();
+
+                let wpos = rwpos[i] + rwdir[i] * hit.t;
+                let g = hitc.properties.material.specular.x;
+                let albedo = hitc.properties.material.albedo;
+
+                if self.samplestrategy.dolight() {
+                    'light: {
+                        let mut nr = world.brightray(wpos, depth + 1, lightidx, lightuv);
+                        if nr.occluded() {
+                            break 'light;
+                        }
+                        let phasethru = hg_phaseinv(-hitc.wdir, nr.dir, g).recip() * albedo;
+                        if phasethru == Vec3::zero() {
+                            break 'light;
+                        }
+                        let wmis = if self.samplestrategy.onlylight() || nr.delta {
+                            // The light sample is of a delta light
+                            1.
+                        } else {
+                            let phasedensityinv = hg_phaseinv(-hitc.wdir, nr.dir, g);
+                            Self::power_heuristic(phasedensityinv, nr.densityinv)
+                        };
+
+                        world.obstruct(&mut nr, u16::MAX);
+
+                        contribs[i] += wghs[i] * wmis * phasethru * nr.densityinv * nr.get()
+                    }
+                }
+
+                if depth == self.max_depth {
+                    continue;
+                }
+
+                let wo = -rwdir[i];
+                let wi = warp::recenter(warp::sample_hg(hguv, g), wo);
+                let densityinv = hg_phaseinv(wo, wi, g);
+
+                let mut twgh = wghs[i] * albedo;
+                if twgh.component_max() > 0. {
+                    // Russian Roulette (you won't get bored!)
+                    if depth < 2 || {
+                        let q = twgh.component_max().min(1.);
+                        twgh /= q; // mutate twgh
+                        roulette < q
+                    } {
+                        children[i].push((twgh, wpos, wi, densityinv));
+                    }
+                }
+                continue;
+            }
+
             let (norm, matr) = hitc.shade(depth);
             let entering = hitc.wnorm.dot(hitc.wdir) <= 0.;
             let wnorm = wider::copysign(hitc.wnorm, -hitc.wdir);
 
             if self.samplestrategy.dobsdf() || rdensityinv[i].is_nan() {
                 // Compute Emission
-                if matr.emits() {
-                    // 285 entering &&
+                if entering && matr.emits() {
                     let lightdensityinv = world
                         .light_densityinv(hit.prim, hit.tri, rwpos[i], rwdir[i], hitc.wpos, norm);
                     let wmis = if self.samplestrategy.onlybsdf()

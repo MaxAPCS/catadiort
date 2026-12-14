@@ -3,7 +3,7 @@
 ## Builds
 `cargo build --release`
 
-Many switches are gated behind compile flags. For brute-force, use `--no-default-features`. For each aov view, use the respective `-F aov___`.
+For brute-force, use `--no-default-features`.
 
 Artifact can be found at [target/release/catadiort](target/release/catadiort)
 
@@ -24,9 +24,25 @@ Time limits have a granularity of `RAY_CONCURRENCY` set in [src/api/screen.rs](s
 
 **HW3 Extra Credit:**
 - Sobol Sampler (5)
-- Gaussian Pixel Filter (3) [compile flag `gaussian_weights`]
+- Gaussian Pixel Filter (3) [compile flag `gaussian_weights`, removed]
 
-AI was used strictly to debug/check for errors. All code written by hand.
+**HW5 Extensions:**
+- Light Importance Sampling (XS)
+- Clouds and Smoke (L)
+- Parallel BVH Construction (later discarded, this was slower, XS)
+
+AI was used to debug/check for errors and generate the NightStreet scene. Code in src/utils/simdsimplex.rs is modified from verpetren/rust-simd-noise (Apache-2.0 OR MIT). All other code written by hand. 
+
+## HW5 Results
+
+### Writeup
+My main extension was clouds/fog. I personally think volumetric effects are beautiful, and wanted to see if it'd be feasible to bolt them onto my raytracer. This didn't turn out to be too difficult (fog is simply another primitive), and kajiya just branches to read from the phase function instead of the brdf when intersecting it. The shadow rays pass directly through, being attenuated probabilistically in steps as they pass through, averaging to the exponent term in the handout. Camera rays get real hits registered based on a sampled fBM density (with SIMD simplex noise for performance), bouncing based on a HG lobe. This directly uses the integrator's existing bounce infrastructure, participating in russian roulette as usual. I referenced `https://pbr-book.org/3ed-2018/Volume_Scattering/Volume_Scattering_Processes`, which did a good job explaining each component.
+
+I also implemented light sampling by importance, building a CDF with the power contributions much like environments or mesh emitters. The greatest challenge here was simply matching each primitive to its respective probability, but once this was arranged there was no issue. The benefit this yields is miniscule, but can be seen at very low sample counts on scenes like VeachMIS.
+
+FurnaceMedium shows a pure white background which passes through 4 slices of different fogs, differing in asymmetry and detail. The resulting image is nearly uniform white, with dark spots likely from the uncompensated depth cutoff.
+
+I spent perhaps too much time reworking my existing code in an attempt to get more of HW4 passing. This seems to have resulted in a one step forward-two steps back situation, and now a different (but larger) set of scenes pass. Most of the issues stemmed from normal convention, and it was rather frustrating trying to trace the flips and check them against each homework's instructions. I ended up giving up on matching the two animated scenes to reference, as the sacrifices they request are so fundamentally incompatible with my code that it'd annul the entire premise. For example, they ask for the shaders to be considered stateful. This is impossible for me, as I shade 4 pixels at a time, one after another, then on the next pass (depth + 1), I repeat. The entire screen gets shaded at the same time, and changing this would require me to switch to a recursive, not iterative, raytracer. Additionally, SpriteFrightSnail is lit by an encompassing emissive sphere, but the handout states emission only happens from the front face, so this is ineffective and does not add light to the scene. Changing this requirement breaks many other scenes. As a result, the animated scenes are provided on a best-effort basis, and are the honest outputs of a renderer built to a spec before the goalpost moved.
 
 ## HW4 Results
 
