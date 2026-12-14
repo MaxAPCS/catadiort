@@ -138,7 +138,7 @@ void NightStreet(void)
         rtTonemap("aces", 0.5f);
         rtPixelSamples(1024);
         rtSampler("halton");
-        rtMaxDepth(8);
+        rtMaxDepth(16);
 
         rtAmbient(Color(0.007f, 0.011f, 0.022f));
         rtBackground(Color(0.001f, 0.002f, 0.005f));
@@ -160,10 +160,10 @@ void NightStreet(void)
                     { 22.0f, 25.0f,  32.0f},
                 };
                 rtVolume(fogBounds,
-                         0.060f,   /* absorption */
-                         0.250f,   /* scattering */
+                         0.2f,   /* absorption */
+                         0.6f,   /* scattering */
                          2,        /* fBM octaves */
-                         3.0f,     /* edgefade, metres */
+                         3.0f,     /* edgefade, scene units */
                          0.15f);   /* forward-scattering asymmetry */
             }
 

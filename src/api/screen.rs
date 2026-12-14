@@ -14,7 +14,7 @@ use crate::utils::{
 };
 
 /// Maximum Concurrent Rays
-const RAY_CONCURRENCY: u32 = 2u32.pow(24);
+const RAY_CONCURRENCY: u32 = 2u32.pow(25);
 
 struct ScreenBuilder {
     res: (u16, u16, u16),

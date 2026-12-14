@@ -55,7 +55,7 @@ void ColonnatoMedium(void)
         rtWorldBegin(0);
             rtDirectionalLight(sunDir, sunE);
             RtPoint bounds[2] = {{-256.0f, -256.0f, -256.0f}, {256.0f, 256.0f, 256.0f}};
-            rtVolume(bounds, 0.05f, 0.4f, 2, 0.0f, 0.1f);
+            rtVolume(bounds, 0.1f, 0.8f, 2, 0.0f, 0.0f);
 
             /* The file's seven spot lamps, left out: in the Blender 2.5
              * original they drove halos (sun shafts in dusty air); with no

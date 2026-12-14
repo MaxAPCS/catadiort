@@ -172,7 +172,8 @@ pub fn sample_hg(uv: Vec2, g: f32) -> Vec3 {
     } else {
         let sqr = (1.0 - g * g) / (1.0 + g - 2.0 * g * uv.x);
         -(1.0 + g * g - sqr * sqr) / (2.0 * g)
-    };
+    }
+    .clamp(-1., 1.);
     let phi = 2. * core::f32::consts::PI * uv.y;
     archimedes(cos_theta, phi)
 }

@@ -7,7 +7,8 @@ use crate::engine::Properties;
 use crate::utils::hashing::{CounterRng, mix64};
 use crate::utils::simdsimplex::simplex_3d;
 
-const MAX_DEPTH: usize = 16;
+const MAX_DEPTH: usize = 128;
+const NOISESCALE: f32 = 0.001;
 
 pub struct Volume {
     id: u32,
@@ -22,7 +23,7 @@ pub struct Volume {
 
     /// FBM Octaves
     detail: u8,
-    /// Fade End Edge Distance
+    /// Fade End Edge Distance (Scene Units)
     edgefade: f32,
 }
 
@@ -95,26 +96,18 @@ impl Primitive for Volume {
         let mut t = 近;
         for _ in 0..MAX_DEPTH {
             t += -(1. - uniform()).ln() * transmittinginv;
-            let mut m = t.cmp_lt(远) & rays.mask(t);
+            let mut m = t.cmp_lt(远) & rays.mask(t) & ht.is_nan();
             if m.none() {
                 break;
             }
             let pos = rays.pos + rays.dir * t;
-            m &= uniform().cmp_lt(self.densityx4(pos)) & ht.is_nan();
+            m &= uniform().cmp_lt(self.densityx4(pos));
             if m.any() {
                 let opos = (pos - Vec3x4::splat(self.bounds.0)) * volumeinv;
                 ht = m.blend(t, ht);
                 hbc.0 = m.blend(opos.x, hbc.0);
                 hbc.1 = m.blend(opos.y, hbc.1);
-                htri = u32x4::blend(
-                    bytemuck::cast(m),
-                    bytemuck::cast(
-                        (opos.z.fast_max(f32x4::ZERO).fast_min(f32x4::ONE) * u32::MAX as f32)
-                            .fast_trunc_int(),
-                    ),
-                    htri,
-                );
-                break;
+                htri = u32x4::blend(bytemuck::cast(m), bytemuck::cast(opos.z), htri);
             }
         }
 
@@ -131,7 +124,7 @@ impl Primitive for Volume {
     }
 
     fn context<'a>(&'a self, wdir: Vec3, hit: &ray::Hit) -> HitContext<'a> {
-        let opos = Vec3::new(hit.bc.0, hit.bc.1, hit.tri as f32 / u32::MAX as f32);
+        let opos = Vec3::new(hit.bc.0, hit.bc.1, f32::from_bits(hit.tri));
         let wpos = self.bounds.0 + (self.bounds.1 - self.bounds.0) * opos;
         HitContext {
             wpos,
@@ -198,10 +191,9 @@ impl Volume {
     }
 
     fn density(&self, pos: Vec3) -> f32 {
-        let volumeinv = Vec3::one() / (self.bounds.1 - self.bounds.0);
         let edge = f32::min(
-            ((pos - self.bounds.0) * volumeinv).component_min(),
-            ((self.bounds.1 - pos) * volumeinv).component_min(),
+            (pos - self.bounds.0).component_min(),
+            (self.bounds.1 - pos).component_min(),
         );
         if edge < 0. {
             return 0.;
@@ -219,7 +211,7 @@ impl Volume {
 
             let mut h = 0.0;
             let mut ampl = 1.0;
-            let mut freq = pos;
+            let mut freq = pos * const { Vec3::broadcast(NOISESCALE) };
 
             for _ in 0..self.detail {
                 h += simplex_3d(
@@ -263,7 +255,7 @@ impl Volume {
 
             let mut h = f32x4::ZERO;
             let mut ampl = 1.0;
-            let mut freq = pos;
+            let mut freq = pos * const { Vec3x4::broadcast(f32x4::new([NOISESCALE; _])) };
 
             for _ in 0..self.detail {
                 h += simplex_3d(freq.x, freq.y, freq.z, self.id.cast_signed()) * ampl;

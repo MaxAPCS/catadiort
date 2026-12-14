@@ -39,14 +39,14 @@ void FurnaceMedium(void)
         rtMaxDepth(32);
         rtBackground(white);
         rtWorldBegin(0);
-          RtPoint bounds1[2] = {{-4.0f, -10.0f, -10.0f}, {-2.0f, 10.0f, 10.0f}};
+          RtPoint bounds1[2] = {{-2.0f, -10.0f, -10.0f}, {-1.0f, 10.0f, 10.0f}};
           rtVolume(bounds1, 0.0f, 1.0f, 0, 0.0f, 0.3f);
-          RtPoint bounds2[2] = {{-2.0f, -10.0f, -10.0f}, {0.0f, 10.0f, 10.0f}};
+          RtPoint bounds2[2] = {{-1.0f, -10.0f, -10.0f}, {0.0f, 10.0f, 10.0f}};
           rtVolume(bounds2, 0.0f, 1.0f, 1, 0.0f, 0.0f);
-          RtPoint bounds3[2] = {{0.0f, -10.0f, -10.0f}, {2.0f, 10.0f, 10.0f}};
+          RtPoint bounds3[2] = {{0.0f, -10.0f, -10.0f}, {1.0f, 10.0f, 10.0f}};
           rtVolume(bounds3, 0.0f, 1.0f, 2, 0.0f, 0.7f);
-          RtPoint bounds4[2] = {{2.0f, -10.0f, -10.0f}, {4.0f, 10.0f, 10.0f}};
-          rtVolume(bounds4, 0.0f, 1.0f, 2, 0.0f, 0.0f);
+          RtPoint bounds4[2] = {{1.0f, -10.0f, -10.0f}, {2.0f, 10.0f, 10.0f}};
+          rtVolume(bounds4, 1.0f, 0.0f, 3, 0.0f, -0.8f);
         rtWorldEnd();
     rtEnd();
 }
